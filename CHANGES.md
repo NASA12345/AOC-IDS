@@ -1,0 +1,96 @@
+# UEFT-IDS: changes made to the AOC-IDS code (present scope only)
+
+The original `online_training.py` and `utils.py` are left as they were, for reference.
+All new work is in 6 new files:
+
+| File | Role |
+|---|---|
+| `data_pipeline.py` | Leakage-safe normalisation, keeps feature names, sets paper defaults per dataset |
+| `model_core.py` | AOC-IDS core, kept true to the paper: CRC loss (Eq. 1–2), and the two-Gaussian decision split into `fit()` / `score()` so it exposes its evidence |
+| `trust_layer.py` | New modules (numpy/sklearn): temperature scaling, entropy, conformal, ECE, Mahalanobis novelty, PSI drift monitor, LightGBM SHAP surrogate, A_XAI, fuzzy triage |
+| `trust_engine.py` | Integrated Gradients, plus wiring the trust layer into each stream round |
+| `run_uefids.py` | One runner for the baseline and every ablation preset; logs and summaries over several seeds |
+| `compare_runs.py` | Combines several runs into one ablation table |
+
+**Out of scope** (listed as planned/future in the PPT and report): feature-stability screening, CTGAN/VAE augmentation, PSO/GA tuning, shifted-stream construction. None of these are implemented.
+
+---
+
+## 1. Baseline fixes (the paper is the reference)
+
+| # | Problem found in the released code | Change | How to get the old behaviour |
+|---|---|---|---|
+| B1 | The CSVs are **not normalised** (values up to 6e9). `SplitData` fits a **separate MinMaxScaler on the test file**, so the test set is scaled with its own min/max (leakage + inconsistent scale) | Scaler is fit once and applied to both train and test. `train` (default) = fit on the training CSV. `seed` = fit on the initial labelled 20% only (report Eq. 1), with clipping | `--norm_fit legacy` |
+| B2 | `CRCLoss` keeps i = j among the positive pairs (logit set to 0). Paper Eq. 2 sums over j ≠ i, divided by l_n(l_n−1) | `PaperCRCLoss` excludes the diagonal | `--crc_variant repo` |
+| B3 | README runs UNSW with `--epochs 800 --epoch_1 1`. Paper Sec. IV-A-3 says epoch0 = 300, epoch1 = 3, λ = 5%, interval 2784 | Paper values are the defaults per dataset (NSL: 4 / 1 / 20% / 2000) | pass the flags yourself |
+| B4 | No mean over seeds is computed (the paper reports the average of 5 rounds) | `per_seed.csv` and `summary.json` with mean ± SD over `--seeds` (default 5, seeds 5009–5013) | – |
+| B5 | Vote compares float32 `exp(log_prob)`. A sample far from **both** Gaussians underflows to 0 vs 0 and is voted **normal** | Kept by default so comparisons stay fair. The trust layer always uses float64 log-likelihood ratios, so such samples get low confidence and go to REVIEW | `--logspace_decision` fixes it for both modes |
+| B6 | On CPU, `torch.as_tensor` shares memory, so the random flip also corrupted `y_train_detection` (on GPU it is a copy) | Pool labels are kept as separate copies | – |
+
+To reproduce the repo exactly, run `--preset baseline --norm_fit legacy --crc_variant repo`. Report the effect of B1/B2 on the baseline as a finding. Then run **every** comparison (baseline and ours) with the same `--norm_fit` / `--crc_variant`.
+
+---
+
+## 2. New modules → report / PPT mapping
+
+| Report § / PPT slide | Implemented as | What it computes |
+|---|---|---|
+| 5.4 / slide 4: frozen CRC learner | `model_core.AE` + CRC, unchanged dims, τ = 0.02, SGD 0.001, batch 128 | Architecture and loss stay the same. It still fine-tunes, but **only on ACCEPT samples** |
+| 5.5 / slide 10: score engine | `GaussianDecision.score`, `LatentNovelty` | `s_G = log L(normal)/L(attack)`; `Δ_ED = abs(p_enc − p_dec)` (calibrated); `d_M` = Mahalanobis of the L2-normalised encoder latent vs the initial labelled normals (Ledoit-Wolf covariance), turned into a percentile vs held-out normals |
+| 5.5 / slide 11: drift monitor | `DriftMonitor` | PSI per latent dimension (10 quantile bins), averaged. Two references: **frozen** = held-out day-1 normals; **slow** = reservoir of accepted-normal inputs where 10% is replaced per round (an EMA). `D_raw = min(PSI_frozen, PSI_slow)`, `D_t` = rolling mean over 3 rounds. Wasserstein is also logged |
+| 5.5 / slide 12: calibration | `TemperatureScaler`, `entropy`, `ConformalScorer`, `expected_calibration_error` | `p_cal = sigmoid(llr/T)` (the two-class form of softmax(z/T)). Separate T for encoder and decoder, refit **every round** on the held-out split. `H(p)` normalised by ln 2. Split-conformal credibility (`q_conformal`) and prediction-set size. ECE before and after calibration |
+| 5.6 / slide 13: XAI | `SurrogateExplainer`, `integrated_gradients`, `explanation_agreement` | `F(x) = 1 − cos(enc(x), prototype)`. A LightGBM surrogate mimics F (refit every 5 rounds, R² fidelity logged) and gives TreeSHAP values through `pred_contrib`. IG on F: 32 steps, trapezoid rule, baseline x′ = mean of the trusted normals. A_XAI is computed on L1-normalised attributions |
+| 5.6 / slide 14, Table 2: fuzzy triage | `FuzzyTriage` | Ramp memberships and min/max rules A1 / Q1 / R1 / R2 (from the PPT table), risk score R, risk gate (R ≤ 0.5), rate cap |
+| 5.7: controlled update | `run_uefids.run_seed` | `D_{t+1} = D_t ∪ A_t`. QUARANTINE / REVIEW samples are logged and never trained on. With `full`: confidence-weighted, class-balanced `WeightedRandomSampler`, at most 80% of a batch admitted, and the labelled seed always stays in the pool (trusted replay) |
+| 5.7: evaluation | `run_uefids` + `compare_runs` | Acc, P, R, F1, macro-F1, FPR/FNR, per-family recall (NSL), ECE / Brier raw vs calibrated, accepted-label precision, contamination rate, coverage, error capture, D_t curve, A_XAI, surrogate R², time per round, overhead vs baseline |
+
+### Design decisions where the report/PPT were ambiguous (check these with your guide)
+1. **Risk score sign.** The PPT writes `R = w_c·μ_conf + …`, but high confidence must *lower* risk. The code uses `w_c·(1 − μ_conf_high)`. Fix the formula in the report.
+2. **Calibration data.** Temperature and conformal need held-out labels. In the trust presets, 10% of the 20% seed is carved out (`--calib_frac`), so ours trains on 18%, not 20%. This is a small handicap against the baseline. The baseline still uses the full 20%.
+3. **Novelty and agreement as percentiles** against the held-out split. This makes the thresholds independent of scale, since raw d_M and A_XAI ranges change as the model is fine-tuned.
+4. **Accept rule** = high confidence ∧ low drift ∧ high agreement (PPT) **∧ low encoder/decoder disagreement**. Slide 8 calls disagreement "genuinely ambiguous". Turn it off with `FuzzyConfig.accept_needs_agreeing_judges=False`.
+5. **Drift is measured on samples predicted normal**, compared against *normal* references. Otherwise each batch's attack share alone would show up as "drift".
+6. **The Gaussian MLE pool** in trust mode is seed + accepted samples (the baseline uses everything streamed). The prototype still comes from the initial labelled normals only (Alg. 1, line 5).
+7. **The detection label itself is unchanged** (same Gaussian vote). Triage only decides what is learned from. So any F1 change comes from cleaner adaptation, not from a different classifier.
+8. **No reconstruction term r(x).** The baseline has no reconstruction loss, and the report says it is used only if an auxiliary head is added.
+9. **What to expect from drift here.** In the random-order in-domain stream, seed and stream are iid, so expect `D_t` ≈ 0.01–0.03 and the drift rules to rarely fire. That is correct behaviour. The drift monitor pays off in the shifted-stream experiments (future work).
+
+---
+
+## 3. How to run (Kaggle notebook: prefix each line with `!`)
+
+```bash
+pip install lightgbm          # usually already on Kaggle; needed for SHAP-surrogate
+# 0) smoke test (~2 min): checks that everything runs end-to-end
+python run_uefids.py --dataset nsl --preset full --quick
+
+# 1) baseline reproduction
+python run_uefids.py --dataset nsl --preset baseline --norm_fit legacy --crc_variant repo --tag repo_exact
+python run_uefids.py --dataset nsl --preset baseline            # leakage-safe + paper CRC
+
+# 2) ablation ladder (same preprocessing as step-1 second line)
+for p in calib fuzzy fuzzy_xai full; do python run_uefids.py --dataset nsl --preset $p; done
+python run_uefids.py --dataset nsl --preset full --flip_in_trust 0.2 --tag flip_vs_triage
+python run_uefids.py --dataset nsl --preset baseline --flip_percent 0 --tag noflip
+
+# 3) same for UNSW (300 initial epochs -> slower; use GPU)
+python run_uefids.py --dataset unsw --preset baseline
+python run_uefids.py --dataset unsw --preset full
+
+# 4) table
+python compare_runs.py results/*/summary.json --csv ablation.csv
+```
+Useful flags: `--seeds 1` while debugging, `--log_samples` (per-sample evidence CSV for plots), `--no_drift / --no_xai / --no_controlled / --gate conf|fuzzy|all` for single-module ablations, `--r_max`, `--accept_cap`, `--conf_gate`.
+
+### Outputs (`results/<dataset>_<preset>_<time>/`)
+- `config.json`: every setting, so a run can be reproduced
+- `rounds_seed*.csv`: one row per stream batch: coverage, accepted precision, contamination, error capture, D_t, PSI, T_en/T_de, holdout ECE, A_XAI, surrogate R², timings
+- `alerts_seed*.txt`: analyst-style lines, e.g. `LABEL: ATTACK | CONFIDENCE: 0.94 | DRIFT: LOW … | TOP FEATURES: … | RULE: … | ADAPTATION: BLOCKED`
+- `samples_seed*.csv.gz`: (with `--log_samples`) every signal for every stream sample
+- `per_seed.csv`, `summary.json`, `summary.csv`: final test metrics, mean ± SD
+
+### What to check after the first runs
+- The `repo_exact` baseline should land near the paper (NSL Acc 88.90 / F1 90.81). If it is several points off, check the seed count and epochs before touching anything else.
+- `T_en` / `T_de` ≫ 1 (the raw Gaussian confidence is overconfident), and `ece_cal` < `ece_raw` on test.
+- `stream_accepted_precision` (ours) should be above the baseline's (≈ stream accuracy minus the flip damage). `stream_coverage` should be roughly 0.6–0.8. If coverage is very low, loosen `--r_max` or `FuzzyConfig.conf_high`. If precision barely moves, tighten them. **Tune on the stream/holdout logs only, never on the test set.**
+- `surrogate_r2` ≥ 0.85 (the report's fidelity target). If it is lower, A_XAI is noisy: raise `--surrogate_max_train` or `n_estimators`.
