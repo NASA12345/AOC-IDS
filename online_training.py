@@ -1,19 +1,18 @@
-import torch
+from pathlib import Path
+
 import numpy as np
-import numpy as np
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import TensorDataset
 from sklearn.model_selection import train_test_split
-from utils import *
+from utils import AE, CRCLoss, SplitData, evaluate, load_data, setup_seed
 
 import argparse
 import warnings
 
 warnings.filterwarnings('ignore')
 
-parser = argparse.ArgumentParser(description='manual to this script')
+parser = argparse.ArgumentParser(description='Train AOC-IDS on NSL-KDD or UNSW-NB15')
 parser.add_argument("--dataset", type=str, default='nsl')
 parser.add_argument("--epochs", type=int, default=4)
 parser.add_argument("--epoch_1", type=int, default=1)
@@ -36,14 +35,14 @@ bs = 128
 seed = 5009
 seed_round = 5
 
-if dataset == 'nsl':
-    input_dim = 121
-else:
-    input_dim = 196
+if dataset not in {'nsl', 'unsw'}:
+    raise ValueError("--dataset must be either 'nsl' or 'unsw'")
+
+data_root = Path(__file__).resolve().parent
 
 if dataset == 'nsl':
-    KDDTrain_dataset_path   = "NSL_pre_data/PKDDTrain+.csv"
-    KDDTest_dataset_path    = "NSL_pre_data/PKDDTest+.csv"
+    KDDTrain_dataset_path = data_root / "NSL_pre_data" / "PKDDTrain+.csv"
+    KDDTest_dataset_path = data_root / "NSL_pre_data" / "PKDDTest+.csv"
 
     KDDTrain   =  load_data(KDDTrain_dataset_path)
     KDDTest    =  load_data(KDDTest_dataset_path)
@@ -55,8 +54,8 @@ if dataset == 'nsl':
     x_train, y_train = splitter_nsl.transform(KDDTrain, labels='labels2')
     x_test, y_test = splitter_nsl.transform(KDDTest, labels='labels2')
 else:
-    UNSWTrain_dataset_path   = "UNSW_pre_data/UNSWTrain.csv"
-    UNSWTest_dataset_path    = "UNSW_pre_data/UNSWTest.csv"
+    UNSWTrain_dataset_path = data_root / "UNSW_pre_data" / "UNSWTrain.csv"
+    UNSWTest_dataset_path = data_root / "UNSW_pre_data" / "UNSWTest.csv"
 
     UNSWTrain   =  load_data(UNSWTrain_dataset_path)
     UNSWTest    =  load_data(UNSWTest_dataset_path)
@@ -69,10 +68,12 @@ else:
     x_test, y_test = splitter_unsw.transform(UNSWTest, labels='label')
 
 # Convert to torch tensors
-x_train, y_train = torch.FloatTensor(x_train), torch.LongTensor(y_train)
-x_test, y_test = torch.FloatTensor(x_test), torch.LongTensor(y_test)
+x_train, y_train = torch.from_numpy(x_train), torch.from_numpy(y_train).long()
+x_test, y_test = torch.from_numpy(x_test), torch.from_numpy(y_test).long()
 
-device = torch.device("cuda:"+cuda_num if torch.cuda.is_available() else "cpu")
+input_dim = x_train.shape[1]
+
+device = torch.device(f"cuda:{cuda_num}" if torch.cuda.is_available() else "cpu")
 
 criterion = CRCLoss(device, tem)
 
@@ -106,9 +107,7 @@ for i in range(seed_round):
             loss.backward()
             optimizer.step()
 
-    x_train = x_train.to(device)
-    x_test = x_test.to(device)
-    online_x_train, online_y_train  = online_x_train.to(device), online_y_train.to(device)
+    online_x_train, online_y_train = online_x_train.to(device), online_y_train.to(device)
 
     x_train_this_epoch, x_test_left_epoch, y_train_this_epoch, y_test_left_epoch = online_x_train.clone(), online_x_test.clone().to(device), online_y_train.clone(), online_y_test.clone()
 
@@ -126,22 +125,21 @@ for i in range(seed_round):
             x_test_this_epoch = x_test_left_epoch[:sample_interval].clone()
             x_test_left_epoch = x_test_left_epoch[sample_interval:]
 
-        test_features = F.normalize(model(x_test_this_epoch)[0], p=2, dim=1)
-
         # must compute the normal_temp and normal_recon_temp again, because the model has been updated
         normal_temp = torch.mean(F.normalize(model(online_x_train[(online_y_train == 0).squeeze()])[0], p=2, dim=1), dim=0)
         normal_recon_temp = torch.mean(F.normalize(model(online_x_train[(online_y_train == 0).squeeze()])[1], p=2, dim=1), dim=0)
         predict_label = evaluate(normal_temp, normal_recon_temp, x_train_this_epoch, y_train_detection, x_test_this_epoch, 0, model)
 
         y_test_pred_this_epoch = predict_label
-        y_train_detection = torch.cat((y_train_detection.to(device), torch.tensor(y_test_pred_this_epoch).to(device)))
+        predicted_labels = torch.as_tensor(y_test_pred_this_epoch, device=device, dtype=torch.long)
+        y_train_detection = torch.cat((y_train_detection, predicted_labels))
         num_zero = int(flip_percent * y_test_pred_this_epoch.shape[0])
         zero_indices = np.random.choice(y_test_pred_this_epoch.shape[0], num_zero, replace=False)
         y_test_pred_this_epoch[zero_indices] = 1 - y_test_pred_this_epoch[zero_indices]
 
         x_train_this_epoch = torch.cat((x_train_this_epoch.to(device), x_test_this_epoch.to(device)))
         y_train_this_epoch_temp = y_train_this_epoch.clone()
-        y_train_this_epoch = torch.cat((y_train_this_epoch_temp.to(device), torch.tensor(y_test_pred_this_epoch).to(device)))
+        y_train_this_epoch = torch.cat((y_train_this_epoch_temp, torch.as_tensor(y_test_pred_this_epoch, device=device, dtype=torch.long)))
 
         train_ds = TensorDataset(x_train_this_epoch, y_train_this_epoch)
         
@@ -168,4 +166,12 @@ for i in range(seed_round):
     normal_temp = torch.mean(F.normalize(model(online_x_train[(online_y_train == 0).squeeze()])[0], p=2, dim=1), dim=0)
     normal_recon_temp = torch.mean(F.normalize(model(online_x_train[(online_y_train == 0).squeeze()])[1], p=2, dim=1), dim=0)
 
-    res_en, res_de, res_final = evaluate(normal_temp, normal_recon_temp, x_train_this_epoch, y_train_detection, x_test, y_test, model)
+    res_en, res_de, res_final = evaluate(
+        normal_temp,
+        normal_recon_temp,
+        x_train_this_epoch,
+        y_train_detection,
+        x_test.to(device),
+        y_test.to(device),
+        model,
+    )

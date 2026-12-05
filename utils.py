@@ -1,23 +1,20 @@
-import torch
-import numpy as np
-import random
-import pandas as pd
-import numpy as np
-from sklearn.preprocessing import MinMaxScaler
-from sklearn.base import BaseEstimator, TransformerMixin
-import torch
-import torch.nn as nn
 import math
+import random
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import scipy.optimize as opt
+import torch
+import torch.distributions as dist
 import torch.nn as nn
 import torch.nn.functional as F
-from sklearn.metrics import accuracy_score,confusion_matrix, precision_score, recall_score, f1_score
-import scipy.optimize as opt
-import torch.distributions as dist
-from sklearn.metrics import accuracy_score
+from sklearn.base import BaseEstimator, TransformerMixin
+from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, precision_score, recall_score
+from sklearn.preprocessing import MinMaxScaler
 
 def load_data(data_path):
-    data = pd.read_csv(data_path)
-    return data
+    return pd.read_csv(Path(data_path))
 
 class SplitData(BaseEstimator, TransformerMixin):
     def __init__(self, dataset):
@@ -38,7 +35,7 @@ class SplitData(BaseEstimator, TransformerMixin):
 
         elif self.dataset == 'unsw':
             # UNSW dataset processing
-            y_ = X[labels]
+            y_ = X[labels].to_numpy(dtype=np.int64)
             X_ = X.drop('label', axis=1)
 
         else:
@@ -48,7 +45,7 @@ class SplitData(BaseEstimator, TransformerMixin):
         normalize = MinMaxScaler().fit(X_)
         x_ = normalize.transform(X_)
 
-        return x_, y_
+        return x_.astype(np.float32), y_
 
 def description(data):
     print("Number of samples(examples) ",data.shape[0]," Number of features",data.shape[1])
@@ -92,31 +89,34 @@ class CRCLoss(nn.Module):
         self.temperature = temperature
         self.scale_by_temperature = scale_by_temperature
 
-    def forward(self, features, labels=None, mask=None):        
+    def forward(self, features, labels=None, mask=None):
         features = F.normalize(features, p=2, dim=1)
         batch_size = features.shape[0]
+        if labels is None:
+            raise ValueError('Labels are required for CRCLoss')
         labels = labels.contiguous().view(-1, 1)
         if labels.shape[0] != batch_size:
             raise ValueError('Num of labels does not match num of features')
-        mask = torch.eq(labels, labels.T).float()
+        normal_mask = labels.squeeze(1).eq(0)
+        abnormal_mask = ~normal_mask
+        if normal_mask.sum() < 2 or abnormal_mask.sum() == 0:
+            return features.new_zeros((), requires_grad=True)
+
         # compute logits
         logits = torch.div(
             torch.matmul(features, features.T),
             self.temperature)  # Calculate the dot product similarity between pairwise samples
         # create mask 
-        logits_mask = torch.ones_like(mask).to(self.device) - torch.eye(batch_size).to(self.device)  
-        logits_without_ii = logits * logits_mask
-        
-        logits_normal = logits_without_ii[(labels == 0).squeeze()]
-        logits_normal_normal = logits_normal[:,(labels == 0).squeeze()]
-        logits_normal_abnormal = logits_normal[:,(labels > 0).squeeze()]
-        
-        ## This is the denominator for InfoNCE loss: ONE time of traversal
-        # sum_of_vium = torch.sum(torch.exp(logits_normal_abnormal), axis=1, keepdims=True)
-        ## This is the denominator for our proposed CRC loss: TWO times of traversal
-        sum_of_vium = torch.sum(torch.exp(logits_normal_abnormal))
-        denominator = torch.exp(logits_normal_normal) + sum_of_vium
-        log_probs = logits_normal_normal - torch.log(denominator)
+        logits_without_ii = logits.masked_fill(torch.eye(batch_size, device=features.device, dtype=torch.bool), -torch.inf)
+        logits_normal_normal = logits_without_ii[normal_mask][:, normal_mask]
+        logits_normal_abnormal = logits_without_ii[normal_mask][:, abnormal_mask]
+        pair_mask = ~torch.eye(logits_normal_normal.shape[0], device=features.device, dtype=torch.bool)
+        positive_logits = logits_normal_normal[pair_mask]
+        log_denominator = torch.logaddexp(
+            positive_logits,
+            torch.logsumexp(logits_normal_abnormal.reshape(-1), dim=0),
+        )
+        log_probs = positive_logits - log_denominator
   
         loss = -log_probs
         if self.scale_by_temperature:
@@ -132,22 +132,26 @@ def score_detail(y_test,y_test_pred,if_print=False):
         # Accuracy 
         print('Accuracy ',accuracy_score(y_test, y_test_pred))
         # Precision 
-        print('Precision ',precision_score(y_test, y_test_pred))
+        print('Precision ',precision_score(y_test, y_test_pred, zero_division=0))
         # Recall
-        print('Recall ',recall_score(y_test, y_test_pred))
+        print('Recall ',recall_score(y_test, y_test_pred, zero_division=0))
         # F1 score
-        print('F1 score ',f1_score(y_test,y_test_pred))
+        print('F1 score ',f1_score(y_test, y_test_pred, zero_division=0))
 
-    return accuracy_score(y_test, y_test_pred), precision_score(y_test, y_test_pred), recall_score(y_test, y_test_pred), f1_score(y_test,y_test_pred)
+    return accuracy_score(y_test, y_test_pred), precision_score(y_test, y_test_pred, zero_division=0), recall_score(y_test, y_test_pred, zero_division=0), f1_score(y_test, y_test_pred, zero_division=0)
 
 def setup_seed(seed):
-     torch.manual_seed(seed)
-     torch.cuda.manual_seed_all(seed)
-     np.random.seed(seed)
-     random.seed(seed)
-     torch.backends.cudnn.deterministic = True
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+    np.random.seed(seed)
+    random.seed(seed)
+    if torch.backends.cudnn.is_available():
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
 
 def gaussian_pdf(x, mu, sigma):
+    sigma = max(abs(float(sigma)), np.finfo(np.float64).eps)
     return (1 / (np.sqrt(2 * np.pi) * sigma)) * np.exp(-0.5 * ((x - mu) / sigma) ** 2)
 
 def log_likelihood(params, data):
@@ -156,7 +160,17 @@ def log_likelihood(params, data):
     pdf2 = gaussian_pdf(data, mu2, sigma2)
     return -np.sum(np.log(0.5 * pdf1 + 0.5 * pdf2))
 
+def make_normal(mu, sigma, reference):
+    scale = max(abs(float(sigma)), 1e-6)
+    return dist.Normal(
+        reference.new_tensor(float(mu)),
+        reference.new_tensor(scale),
+    )
+
+@torch.no_grad()
 def evaluate(normal_temp, normal_recon_temp, x_train, y_train, x_test, y_test, model, get_confidence=False, en_or_de=False):
+    was_training = model.training
+    model.eval()
     num_of_layer = 0
 
     x_train_normal = x_train[(y_train == 0).squeeze()]
@@ -201,11 +215,11 @@ def evaluate(normal_temp, normal_recon_temp, x_train, y_train, x_test, y_test, m
     mu1_fit, sigma1_fit, mu2_fit, sigma2_fit = result.x # Estimated parameter values
 
     if mu1_fit > mu2_fit:
-        gaussian1 = dist.Normal(mu1_fit, sigma1_fit)
-        gaussian2 = dist.Normal(mu2_fit, sigma2_fit)
+        gaussian1 = make_normal(mu1_fit, sigma1_fit, values_features_test)
+        gaussian2 = make_normal(mu2_fit, sigma2_fit, values_features_test)
     else:
-        gaussian2 = dist.Normal(mu1_fit, sigma1_fit)
-        gaussian1 = dist.Normal(mu2_fit, sigma2_fit)
+        gaussian2 = make_normal(mu1_fit, sigma1_fit, values_features_test)
+        gaussian1 = make_normal(mu2_fit, sigma2_fit, values_features_test)
 
     pdf1 = gaussian1.log_prob(values_features_test).exp()
 
@@ -213,9 +227,8 @@ def evaluate(normal_temp, normal_recon_temp, x_train, y_train, x_test, y_test, m
     y_test_pred_2 = (pdf2 > pdf1).cpu().numpy().astype("int32")
     y_test_pro_en = (torch.abs(pdf2-pdf1)).cpu().detach().numpy().astype("float32")
 
-    if isinstance(y_test, int) == False:
-        if y_test.device != torch.device("cpu"):
-            y_test = y_test.cpu().numpy()
+    if not isinstance(y_test, int):
+        y_test = y_test.detach().cpu().numpy() if torch.is_tensor(y_test) else np.asarray(y_test)
 
     mu3_initial = np.mean(values_recon_normal.cpu().detach().numpy())
     sigma3_initial = np.std(values_recon_normal.cpu().detach().numpy())
@@ -229,11 +242,11 @@ def evaluate(normal_temp, normal_recon_temp, x_train, y_train, x_test, y_test, m
     mu3_fit, sigma3_fit, mu4_fit, sigma4_fit = result.x # Estimated parameter values
 
     if mu3_fit > mu4_fit:
-        gaussian3 = dist.Normal(mu3_fit, sigma3_fit)
-        gaussian4 = dist.Normal(mu4_fit, sigma4_fit)
+        gaussian3 = make_normal(mu3_fit, sigma3_fit, values_recon_test)
+        gaussian4 = make_normal(mu4_fit, sigma4_fit, values_recon_test)
     else:
-        gaussian4 = dist.Normal(mu3_fit, sigma3_fit)
-        gaussian3 = dist.Normal(mu4_fit, sigma4_fit)
+        gaussian4 = make_normal(mu3_fit, sigma3_fit, values_recon_test)
+        gaussian3 = make_normal(mu4_fit, sigma4_fit, values_recon_test)
 
     pdf3 = gaussian3.log_prob(values_recon_test).exp()
 
@@ -242,8 +255,6 @@ def evaluate(normal_temp, normal_recon_temp, x_train, y_train, x_test, y_test, m
     y_test_pro_de = (torch.abs(pdf4-pdf3)).cpu().detach().numpy().astype("float32")
 
     if not isinstance(y_test, int):
-        if y_test.device != torch.device("cpu"):
-            y_test = y_test.cpu().numpy()
         result_encoder = score_detail(y_test, y_test_pred_2)
         result_decoder = score_detail(y_test, y_test_pred_4)
 
@@ -251,6 +262,10 @@ def evaluate(normal_temp, normal_recon_temp, x_train, y_train, x_test, y_test, m
     
     if not isinstance(y_test, int):
         result_final = score_detail(y_test, y_test_pred_no_vote, if_print=True)
+        if was_training:
+            model.train()
         return result_encoder, result_decoder, result_final
     else:
+        if was_training:
+            model.train()
         return y_test_pred_no_vote
