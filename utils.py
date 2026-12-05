@@ -99,24 +99,21 @@ class CRCLoss(nn.Module):
             raise ValueError('Num of labels does not match num of features')
         normal_mask = labels.squeeze(1).eq(0)
         abnormal_mask = ~normal_mask
-        if normal_mask.sum() < 2 or abnormal_mask.sum() == 0:
+        if normal_mask.sum() == 0:          # original would give NaN here; never happens at bs=128
             return features.new_zeros((), requires_grad=True)
 
-        # compute logits
-        logits = torch.div(
-            torch.matmul(features, features.T),
-            self.temperature)  # Calculate the dot product similarity between pairwise samples
-        # create mask 
-        logits_without_ii = logits.masked_fill(torch.eye(batch_size, device=features.device, dtype=torch.bool), -torch.inf)
+        logits = torch.matmul(features, features.T) / self.temperature
+        # ORIGINAL behaviour: self-similarity set to 0 (not removed), so it stays among the positives
+        eye = torch.eye(batch_size, device=features.device, dtype=torch.bool)
+        logits_without_ii = logits.masked_fill(eye, 0.0)
         logits_normal_normal = logits_without_ii[normal_mask][:, normal_mask]
         logits_normal_abnormal = logits_without_ii[normal_mask][:, abnormal_mask]
-        pair_mask = ~torch.eye(logits_normal_normal.shape[0], device=features.device, dtype=torch.bool)
-        positive_logits = logits_normal_normal[pair_mask]
+        # CRC denominator: exp(pos) + sum over ALL normal-abnormal pairs (stable log form)
         log_denominator = torch.logaddexp(
-            positive_logits,
+            logits_normal_normal,
             torch.logsumexp(logits_normal_abnormal.reshape(-1), dim=0),
         )
-        log_probs = positive_logits - log_denominator
+        log_probs = logits_normal_normal - log_denominator
   
         loss = -log_probs
         if self.scale_by_temperature:
