@@ -90,6 +90,16 @@ def parse_args():
     p.add_argument("--accept_cap", type=float, default=0.8, help="rate cap (controlled update only)")
     p.add_argument("--r_max", type=float, default=0.5)
     p.add_argument("--conf_gate", type=float, default=0.95)
+    # fuzzy membership breakpoints (tune with analyze_signals.py on the TRAINING stream, never on test)
+    p.add_argument("--conf_high", type=float, nargs=2, default=[0.85, 0.97])
+    p.add_argument("--conf_low", type=float, nargs=2, default=[0.60, 0.80])
+    p.add_argument("--novelty_high", type=float, nargs=2, default=[0.90, 0.99])
+    p.add_argument("--agree_high", type=float, nargs=2, default=[0.10, 0.40])
+    p.add_argument("--disagree_high", type=float, nargs=2, default=[0.20, 0.50])
+    p.add_argument("--drift_high", type=float, nargs=2, default=[0.10, 0.25])
+    p.add_argument("--weights", type=float, nargs=4, default=[0.4, 0.2, 0.2, 0.2], help="w_c w_d w_q w_a")
+    p.add_argument("--no_judge_rule", action="store_true",
+                   help="accept rule does NOT require encoder/decoder agreement (pure PPT rule)")
     p.add_argument("--flip_in_trust", type=float, default=0.0, help="random flip on accepted labels (ablation)")
     # ablation overrides
     p.add_argument("--gate", default=None, choices=["all", "conf", "fuzzy"])
@@ -197,7 +207,11 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
         cidx = torch.as_tensor(cal_idx, device=device)
         engine = TrustEngine(cfg, args, x_seed_normal, x_all[cidx], raw.y_train[cal_idx], seed)
     fcfg = FuzzyConfig(r_max=args.r_max, conf_gate=args.conf_gate,
-                       accept_cap=args.accept_cap if cfg["controlled"] else 1.0)
+                       accept_cap=args.accept_cap if cfg["controlled"] else 1.0,
+                       conf_high=tuple(args.conf_high), conf_low=tuple(args.conf_low),
+                       novelty_high=tuple(args.novelty_high), agree_high=tuple(args.agree_high),
+                       disagree_high=tuple(args.disagree_high), drift_high=tuple(args.drift_high),
+                       weights=tuple(args.weights), accept_needs_agreeing_judges=not args.no_judge_rule)
     triage = FuzzyTriage(fcfg)
     trust_rng = np.random.default_rng(seed + 99)
     gen = torch.Generator().manual_seed(seed)
@@ -258,6 +272,7 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
             w_new = sig["conf"] if cfg["controlled"] else np.ones(len(pred))
             engine.after_triage(xb, pred, accept)
             rec.update(engine.log)
+            rec.update({f"rule_{k}": int((rule == k).sum()) for k in ("A1", "Q0", "Q1", "Q2", "Q3", "R1", "R2", "C0", "C1")})
             rec.update({k: v for k, v in sig["drift_info"].items()})
             rec.update(mean_conf=sig["conf"].mean(), mean_entropy=sig["entropy"].mean(),
                        mean_novelty=sig["novelty"].mean(), mean_disagree=sig["disagree"].mean(),
