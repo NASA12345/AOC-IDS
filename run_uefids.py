@@ -75,6 +75,11 @@ def parse_args():
     p.add_argument("--logspace_decision", action="store_true")
     # trust layer
     p.add_argument("--calib_frac", type=float, default=0.10, help="held-out share of the seed (trust presets)")
+    p.add_argument("--calib_logit", default="compressed", choices=["compressed", "raw"],
+                   help="temperature scaling on sign(llr)*log1p(|llr|) (robust) or on raw llr")
+    p.add_argument("--gauss_pool", default="all", choices=["all", "trusted"],
+                   help="data for the label-free Gaussian MLE: all observed stream (as the paper) "
+                        "or only seed+accepted. Never affects which samples train the network.")
     p.add_argument("--conformal_alpha", type=float, default=0.10)
     p.add_argument("--drift_window", type=int, default=3)
     p.add_argument("--drift_alpha", type=float, default=0.10)
@@ -199,6 +204,8 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
 
     pool_x, pool_y_train, pool_y_det = x_seed.clone(), y_seed.clone(), y_seed.clone()
     pool_w = torch.ones(len(seed_idx), dtype=torch.float64)
+    obs_x, obs_y_det = x_seed.clone(), y_seed.clone()      # everything observed (for Gaussian MLE only)
+    use_obs = trust and args.gauss_pool == "all"
 
     n_rounds = math.ceil(len(stream_idx) / args.sample_interval)
     if args.max_rounds:
@@ -213,7 +220,10 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
         sync(device); t0 = time.perf_counter()
         # Alg.1 line 5: prototypes from INITIAL true-labelled normals; MLE on pool
         proto_en, proto_de = normal_prototypes(model, x_seed_normal)
-        dec.fit(model, pool_x, pool_y_det, proto_en, proto_de)
+        if use_obs:
+            dec.fit(model, obs_x, obs_y_det, proto_en, proto_de)
+        else:
+            dec.fit(model, pool_x, pool_y_det, proto_en, proto_de)
         out = dec.score(model, xb)
         pred = out["pred"]
         sync(device); t_inf = time.perf_counter() - t0
@@ -264,6 +274,11 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
             accepted_precision=float((~wrong_label[accept]).mean()) if n_acc else np.nan,
             contamination_rate=float((wrong_label & accept).sum() / len(pred)),
             error_capture=float(((pred != yb) & ~accept).sum() / max((pred != yb).sum(), 1)),
+            accepted_pred_attack_rate=float(pred[accept].mean()) if n_acc else np.nan,
+            held_pred_attack_rate=float(pred[~accept].mean()) if n_acc < len(pred) else np.nan,
+            held_true_normal_frac=float((yb[~accept] == 0).mean()) if n_acc < len(pred) else np.nan,
+            true_normals_accepted=float(accept[yb == 0].mean()) if (yb == 0).any() else np.nan,
+            true_attacks_accepted=float(accept[yb == 1].mean()) if (yb == 1).any() else np.nan,
         )
         tot["n"] += len(pred); tot["acc"] += n_acc
         tot["wrong"] += int((pred != yb).sum())
@@ -277,6 +292,9 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
         pool_y_det = torch.cat((pool_y_det, torch.as_tensor(pred[accept], device=device, dtype=torch.long)))
         pool_y_train = torch.cat((pool_y_train, torch.as_tensor(labels[accept], device=device, dtype=torch.long)))
         pool_w = torch.cat((pool_w, torch.as_tensor(w_new[accept], dtype=torch.float64)))
+        if use_obs:
+            obs_x = torch.cat((obs_x, xb))
+            obs_y_det = torch.cat((obs_y_det, torch.as_tensor(pred, device=device, dtype=torch.long)))
         ds = TensorDataset(pool_x, pool_y_train)
         if cfg["controlled"]:
             w = pool_w.clone()
@@ -298,7 +316,8 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
                f"coverage={rec['coverage']:.2f} acc_prec={rec['accepted_precision']:.3f} "
                f"contam={rec['contamination_rate']:.3f}")
         if trust:
-            msg += f" D_t={rec['D_t']:.3f} T=({rec['T_en']:.1f},{rec['T_de']:.1f})"
+            msg += (f" accN={rec['true_normals_accepted']:.2f} accA={rec['true_attacks_accepted']:.2f}"
+                    f" D_t={rec['D_t']:.3f} T=({rec['T_en']:.2f},{rec['T_de']:.2f})")
             if cfg["xai"]:
                 msg += f" A_XAI={rec['mean_agreement']:.2f} R2={rec.get('surrogate_r2', np.nan):.2f}"
         print(msg)
@@ -322,7 +341,10 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
 
     # ------------------------- final test (paper protocol) ------------------------- #
     proto_en, proto_de = normal_prototypes(model, x_seed_normal)
-    dec.fit(model, pool_x, pool_y_det, proto_en, proto_de)
+    if use_obs:
+        dec.fit(model, obs_x, obs_y_det, proto_en, proto_de)
+    else:
+        dec.fit(model, pool_x, pool_y_det, proto_en, proto_de)
     out_t = dec.score(model, x_test)
     pred_t = out_t["pred"]
     res = {"seed": seed}

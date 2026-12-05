@@ -40,21 +40,30 @@ def ecdf(sorted_ref: np.ndarray, x) -> np.ndarray:
 # Calibration & uncertainty  (PPT slide 12, report Sec. 5.5)
 # --------------------------------------------------------------------------- #
 class TemperatureScaler:
-    """p_cal = sigmoid(z / T) with z = log L(attack) - log L(normal).
+    """p_cal = sigmoid(g(z) / T) with z = log L(attack) - log L(normal).
 
-    For two classes this is exactly softmax([log L_n, log L_a] / T). T is a
-    single scalar fit by NLL on a held-out labelled split; T > 0 never changes
-    the predicted label, only its confidence."""
+    For two classes this is softmax([log L_n, log L_a] / T). T is one scalar fit
+    by NLL on a held-out labelled split; T > 0 never changes the label.
 
-    def __init__(self):
+    compress=True applies g(z) = sign(z) * log(1 + |z|) first. The CRC Gaussians
+    are very narrow, so raw |z| reaches 1e3-1e4; a handful of confidently-wrong
+    held-out samples then force T to be huge and squash every correct prediction
+    to ~0.5 confidence. g() is monotone, so ranking and labels are unchanged."""
+
+    def __init__(self, compress: bool = True):
         self.T = 1.0
+        self.compress = compress
+
+    def _g(self, llr):
+        z = np.asarray(llr, dtype=np.float64)
+        return np.sign(z) * np.log1p(np.abs(z)) if self.compress else z
 
     def fit(self, llr, y):
-        llr = np.asarray(llr, dtype=np.float64)
+        g = self._g(llr)
         y = np.asarray(y, dtype=np.float64)
 
         def nll(log_t):
-            z = llr / math.exp(log_t)
+            z = g / math.exp(log_t)
             return np.mean(y * np.logaddexp(0.0, -z) + (1.0 - y) * np.logaddexp(0.0, z))
 
         res = minimize_scalar(nll, bounds=(-6.0, 14.0), method="bounded")
@@ -62,7 +71,7 @@ class TemperatureScaler:
         return self
 
     def prob(self, llr):
-        return sigmoid(np.asarray(llr, dtype=np.float64) / self.T)
+        return sigmoid(self._g(llr) / self.T)
 
 
 def entropy(p_attack) -> np.ndarray:

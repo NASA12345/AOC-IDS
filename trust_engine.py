@@ -69,7 +69,8 @@ class TrustEngine:
         self.x_cal = x_cal
         self.y_cal = np.asarray(y_cal)
         self.rng = np.random.default_rng(seed + 7)
-        self.temp_en, self.temp_de = TemperatureScaler(), TemperatureScaler()
+        comp = getattr(args, 'calib_logit', 'compressed') == 'compressed'
+        self.temp_en, self.temp_de = TemperatureScaler(comp), TemperatureScaler(comp)
         self.conformal = ConformalScorer()
         self.novelty = LatentNovelty()
         self.ig_baseline = x_seed_normal.mean(dim=0, keepdim=True)

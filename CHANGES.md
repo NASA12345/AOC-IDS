@@ -38,7 +38,7 @@ To reproduce the repo exactly, run `--preset baseline --norm_fit legacy --crc_va
 | 5.4 / slide 4: frozen CRC learner | `model_core.AE` + CRC, unchanged dims, τ = 0.02, SGD 0.001, batch 128 | Architecture and loss stay the same. It still fine-tunes, but **only on ACCEPT samples** |
 | 5.5 / slide 10: score engine | `GaussianDecision.score`, `LatentNovelty` | `s_G = log L(normal)/L(attack)`; `Δ_ED = abs(p_enc − p_dec)` (calibrated); `d_M` = Mahalanobis of the L2-normalised encoder latent vs the initial labelled normals (Ledoit-Wolf covariance), turned into a percentile vs held-out normals |
 | 5.5 / slide 11: drift monitor | `DriftMonitor` | PSI per latent dimension (10 quantile bins), averaged. Two references: **frozen** = held-out day-1 normals; **slow** = reservoir of accepted-normal inputs where 10% is replaced per round (an EMA). `D_raw = min(PSI_frozen, PSI_slow)`, `D_t` = rolling mean over 3 rounds. Wasserstein is also logged |
-| 5.5 / slide 12: calibration | `TemperatureScaler`, `entropy`, `ConformalScorer`, `expected_calibration_error` | `p_cal = sigmoid(llr/T)` (the two-class form of softmax(z/T)). Separate T for encoder and decoder, refit **every round** on the held-out split. `H(p)` normalised by ln 2. Split-conformal credibility (`q_conformal`) and prediction-set size. ECE before and after calibration |
+| 5.5 / slide 12: calibration | `TemperatureScaler`, `entropy`, `ConformalScorer`, `expected_calibration_error` | `p_cal = sigmoid(g(llr)/T)` with g = sign·log1p(abs) (the two-class form of softmax(z/T); see decision 9). Separate T for encoder and decoder, refit **every round** on the held-out split. `H(p)` normalised by ln 2. Split-conformal credibility (`q_conformal`) and prediction-set size. ECE before and after calibration |
 | 5.6 / slide 13: XAI | `SurrogateExplainer`, `integrated_gradients`, `explanation_agreement` | `F(x) = 1 − cos(enc(x), prototype)`. A LightGBM surrogate mimics F (refit every 5 rounds, R² fidelity logged) and gives TreeSHAP values through `pred_contrib`. IG on F: 32 steps, trapezoid rule, baseline x′ = mean of the trusted normals. A_XAI is computed on L1-normalised attributions |
 | 5.6 / slide 14, Table 2: fuzzy triage | `FuzzyTriage` | Ramp memberships and min/max rules A1 / Q1 / R1 / R2 (from the PPT table), risk score R, risk gate (R ≤ 0.5), rate cap |
 | 5.7: controlled update | `run_uefids.run_seed` | `D_{t+1} = D_t ∪ A_t`. QUARANTINE / REVIEW samples are logged and never trained on. With `full`: confidence-weighted, class-balanced `WeightedRandomSampler`, at most 80% of a batch admitted, and the labelled seed always stays in the pool (trusted replay) |
@@ -50,10 +50,12 @@ To reproduce the repo exactly, run `--preset baseline --norm_fit legacy --crc_va
 3. **Novelty and agreement as percentiles** against the held-out split. This makes the thresholds independent of scale, since raw d_M and A_XAI ranges change as the model is fine-tuned.
 4. **Accept rule** = high confidence ∧ low drift ∧ high agreement (PPT) **∧ low encoder/decoder disagreement**. Slide 8 calls disagreement "genuinely ambiguous". Turn it off with `FuzzyConfig.accept_needs_agreeing_judges=False`.
 5. **Drift is measured on samples predicted normal**, compared against *normal* references. Otherwise each batch's attack share alone would show up as "drift".
-6. **The Gaussian MLE pool** in trust mode is seed + accepted samples (the baseline uses everything streamed). The prototype still comes from the initial labelled normals only (Alg. 1, line 5).
+6. **Prototype** still comes from the initial labelled normals only (Alg. 1, line 5). For the MLE pool, see item 10.
 7. **The detection label itself is unchanged** (same Gaussian vote). Triage only decides what is learned from. So any F1 change comes from cleaner adaptation, not from a different classifier.
 8. **No reconstruction term r(x).** The baseline has no reconstruction loss, and the report says it is used only if an auxiliary head is added.
-9. **What to expect from drift here.** In the random-order in-domain stream, seed and stream are iid, so expect `D_t` ≈ 0.01–0.03 and the drift rules to rarely fire. That is correct behaviour. The drift monitor pays off in the shifted-stream experiments (future work).
+9. **Calibration on a compressed logit (fix after the first UNSW run).** The CRC Gaussians are so narrow that the raw log-likelihood ratio reaches ±1e3. A few confidently wrong held-out samples then forced T to around 100, which squashed all confidence to about 0.6. The results were calibrated ECE worse than raw (0.195 vs 0.149), only 47% coverage, and hard normals blocked, giving FPR of 31%. Temperature scaling now acts on sign(llr)·log(1+|llr|), which is monotone, so labels are unchanged. Old behaviour: `--calib_logit raw`.
+10. **Gaussian MLE pool = all observed data** (`--gauss_pool all`, the default), as in paper Alg. 1. This is label-free statistics only; quarantined samples still never change a network weight. Old behaviour: `--gauss_pool trusted`.
+11. **What to expect from drift here.** In the random-order in-domain stream, seed and stream are iid, so expect `D_t` ≈ 0.01–0.03 and the drift rules to rarely fire. That is correct behaviour. The drift monitor pays off in the shifted-stream experiments (future work).
 
 ---
 
@@ -84,13 +86,13 @@ Useful flags: `--seeds 1` while debugging, `--log_samples` (per-sample evidence 
 
 ### Outputs (`results/<dataset>_<preset>_<time>/`)
 - `config.json`: every setting, so a run can be reproduced
-- `rounds_seed*.csv`: one row per stream batch: coverage, accepted precision, contamination, error capture, D_t, PSI, T_en/T_de, holdout ECE, A_XAI, surrogate R², timings
+- `rounds_seed*.csv`: one row per stream batch: coverage, true-normal / true-attack acceptance rates (`true_normals_accepted`, `true_attacks_accepted`), accepted precision, contamination, error capture, D_t, PSI, T_en/T_de, holdout ECE, A_XAI, surrogate R², timings
 - `alerts_seed*.txt`: analyst-style lines, e.g. `LABEL: ATTACK | CONFIDENCE: 0.94 | DRIFT: LOW … | TOP FEATURES: … | RULE: … | ADAPTATION: BLOCKED`
 - `samples_seed*.csv.gz`: (with `--log_samples`) every signal for every stream sample
 - `per_seed.csv`, `summary.json`, `summary.csv`: final test metrics, mean ± SD
 
 ### What to check after the first runs
 - The `repo_exact` baseline should land near the paper (NSL Acc 88.90 / F1 90.81). If it is several points off, check the seed count and epochs before touching anything else.
-- `T_en` / `T_de` ≫ 1 (the raw Gaussian confidence is overconfident), and `ece_cal` < `ece_raw` on test.
+- `T_en` / `T_de` roughly 0.5–5 (with the compressed logit), and `ece_cal` < `ece_raw` on test.
 - `stream_accepted_precision` (ours) should be above the baseline's (≈ stream accuracy minus the flip damage). `stream_coverage` should be roughly 0.6–0.8. If coverage is very low, loosen `--r_max` or `FuzzyConfig.conf_high`. If precision barely moves, tighten them. **Tune on the stream/holdout logs only, never on the test set.**
 - `surrogate_r2` ≥ 0.85 (the report's fidelity target). If it is lower, A_XAI is noisy: raise `--surrogate_max_train` or `n_estimators`.
