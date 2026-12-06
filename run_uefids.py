@@ -80,9 +80,12 @@ def parse_args():
     p.add_argument("--gauss_pool", default="all", choices=["all", "trusted"],
                    help="data for the label-free Gaussian MLE: all observed stream (as the paper) "
                         "or only seed+accepted. Never affects which samples train the network.")
-    p.add_argument("--vote", default="auto", choices=["auto", "repo", "calibrated"],
-                   help="encoder/decoder vote: repo = raw |pdf gap| (paper); calibrated = held-out-calibrated "
-                        "confidence (trust presets). auto = calibrated for trust presets, repo for baseline")
+    p.add_argument("--vote", default="auto", choices=["auto", "repo", "calibrated", "stacked", "gated"],
+                   help="encoder/decoder vote: repo = raw |pdf gap| (paper); calibrated = larger calibrated "
+                        "confidence; stacked = held-out-learned fusion; gated = paper vote, but a branch "
+                        "whose held-out accuracy is > --gate_margin worse is dropped. "
+                        "auto = gated for trust presets, repo for baseline")
+    p.add_argument("--gate_margin", type=float, default=0.02)
     p.add_argument("--conformal_alpha", type=float, default=0.10)
     p.add_argument("--drift_window", type=int, default=3)
     p.add_argument("--drift_alpha", type=float, default=0.10)
@@ -138,8 +141,8 @@ def resolve_config(args):
         if getattr(args, k) is None:
             setattr(args, k, v)
     cfg["trust"] = cfg["gate"] != "all"
-    args.vote_resolved = args.vote if args.vote != "auto" else ("calibrated" if cfg["trust"] else "repo")
-    if args.vote_resolved == "calibrated" and not cfg["trust"]:
+    args.vote_resolved = args.vote if args.vote != "auto" else ("gated" if cfg["trust"] else "repo")
+    if args.vote_resolved != "repo" and not cfg["trust"]:
         raise ValueError("--vote calibrated needs a trust preset (held-out calibration split)")
     cfg["vote"] = args.vote_resolved
     if cfg["trust"] and args.calib_frac <= 0:
@@ -276,7 +279,7 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
             rec.update(T_en=np.nan, T_de=np.nan)
         else:
             engine.refresh(model, dec, pool_x, r)
-            if args.vote_resolved == "calibrated":
+            if args.vote_resolved != "repo":
                 engine.revote(out)
                 pred = out["pred"]
                 rec.update(pred_attack_rate=pred.mean(), stream_acc=(pred == yb).mean())
@@ -385,7 +388,7 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
     res = {"seed": seed, "acc_test_repo_vote": float((out_t["pred"] == y_test).mean())}
     if trust:
         engine.refresh(model, dec, pool_x, 10**9, xai=False)                  # recalibrate for the final model
-        if args.vote_resolved == "calibrated":
+        if args.vote_resolved != "repo":
             engine.revote(out_t)
     pred_t = out_t["pred"]
     res.update(acc_en_test=float(((out_t["llr_en"] > 0) == y_test).mean()),
@@ -398,6 +401,9 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
         p_cal, _, _ = engine._probs(out_t)
         res["ece_cal"], res["brier_cal"] = expected_calibration_error(p_cal, y_test), brier(p_cal, y_test)
         res["T_en"], res["T_de"] = engine.temp_en.T, engine.temp_de.T
+        res["w_en"], res["w_de"] = engine.log.get("w_en", np.nan), engine.log.get("w_de", np.nan)
+        res["vote_gate_final"] = engine.log.get("vote_gate", np.nan)
+        res["acc_en_holdout"], res["acc_de_holdout"] = engine.log["acc_en_holdout"], engine.log["acc_de_holdout"]
     if raw.family_test is not None:
         for fam in np.unique(raw.family_test):
             m = raw.family_test == fam
