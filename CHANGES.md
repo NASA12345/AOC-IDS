@@ -68,6 +68,15 @@ Single-seed check (5009), baseline → tuned full: F1 90.64 → 90.29, FPR 5.28%
 Findings: (a) about 96% of pseudo-label errors are attacks labelled normal, i.e. silent absorption into the normal profile; (b) confidence carries no signal for attack labels (AUROC 0.45), so it is switched off for them; (c) A_XAI is informative for attack labels (AUROC 0.82) but redundant with label-aware novelty, so `fuzzy` ≈ `fuzzy_xai` is expected.
 NSL-KDD needs its own `diag` run and search (thresholds are tuned per dataset, on training data only).
 
+### Main result so far: the label-budget sweep (UNSW, thresholds frozen at their 20%-tuned values)
+| Labelled seed | Baseline F1 | Full F1 | Δ | Baseline FPR → Full | Contamination baseline → full | Full coverage |
+|---|---|---|---|---|---|---|
+| 20% (5 seeds) | 90.35 ± 0.63 | 90.13 ± 0.64 | −0.2 | 6.2% → 8.8% | 15.2% → 0.73% | 56% |
+| 10% (3 seeds) | 89.02 ± 0.59 | 90.01 ± 0.22 | +1.0 | 17.3% → 9.4% | 13.7% → 0.78% | 63% |
+| 5% (3 seeds) | 85.98 ± 0.35 | 88.00 ± 1.09 | +2.0 | 7.5% → 8.7% | 20.6% → 0.13% | 8.5% |
+
+As labels get scarcer, unconditional pseudo-labelling degrades, while triage keeps label precision at about 99% and degrades far less. Still needed: (a) top up 10% and 5% to 5 seeds (`compare_runs.py --merge`); (b) a **no-adaptation control** (`--preset calib --conf_gate 1.01`, which accepts nothing, so the model trains on the seed only). This separates "triage helps" from "less self-training helps"; at 5%, full accepted only 8.5%. Ablations (Jobs B/C) should then be run at 10% labels, where the method wins.
+
 ---
 
 ## 3. How to run (Kaggle notebook: prefix each line with `!`)

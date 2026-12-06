@@ -2,7 +2,10 @@
 """Aggregate several run_uefids.py summaries into one ablation table.
 
     python compare_runs.py results/*/summary.json
-    python compare_runs.py results/*/summary.json --csv ablation.csv
+    python compare_runs.py results/*/summary.json --merge          # combine runs of the same
+                                                                   # dataset/preset/tag (e.g. seeds
+                                                                   # 5009-5011 + 5012-5013)
+    python compare_runs.py results/*/summary.json --merge --csv table.csv
 """
 import argparse
 import json
@@ -17,22 +20,39 @@ COLS = [("acc", "Acc"), ("f1", "F1"), ("macro_f1", "MacroF1"), ("fpr", "FPR"),
         ("time_total_s", "Time(s)")]
 
 
+def run_key(name):
+    # name = <dataset>_<preset>[_<tag>]_<YYYYmmdd-HHMMSS>
+    return name.rsplit("_", 1)[0]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("summaries", nargs="+")
+    ap.add_argument("--merge", action="store_true", help="pool seeds of runs with the same dataset/preset/tag")
     ap.add_argument("--csv", default=None)
     a = ap.parse_args()
-    rows = []
+
+    groups = {}
     for f in a.summaries:
         s = json.loads(Path(f).read_text())
-        row = {"run": s["name"], "dataset": s["dataset"], "preset": s["preset"], "seeds": s["n_seeds"]}
+        key = run_key(s["name"]) if a.merge else s["name"]
+        g = groups.setdefault(key, {"dataset": s["dataset"], "preset": s["preset"], "per_seed": []})
+        g["per_seed"].extend(s["per_seed"])
+
+    rows = []
+    for key, g in groups.items():
+        df = pd.DataFrame(g["per_seed"]).drop_duplicates(subset="seed", keep="last")
+        num = df.drop(columns=["seed"]).select_dtypes("number")
+        mean = num.mean()
+        sd = num.std(ddof=1) if len(df) > 1 else num.std(ddof=0)
+        row = {"run": key, "dataset": g["dataset"], "preset": g["preset"], "seeds": len(df),
+               "seed_ids": ",".join(str(int(x)) for x in sorted(df["seed"]))}
         for k, label in COLS:
-            if k in s["mean"]:
-                row[label] = f"{s['mean'][k]:.4f} ± {s['sd'].get(k, 0):.4f}"
-                row["_" + label] = s["mean"][k]
+            if k in mean:
+                row[label] = f"{mean[k]:.4f} ± {sd[k]:.4f}"
+                row["_" + label] = mean[k]
         rows.append(row)
-    df = pd.DataFrame(rows).sort_values(["dataset", "preset"])
-    # online overhead of each run vs the baseline run of the same dataset
+    df = pd.DataFrame(rows).sort_values(["dataset", "run"])
     for ds, g in df.groupby("dataset"):
         base = g[g.preset == "baseline"]
         if len(base) and "_Time(s)" in df:
