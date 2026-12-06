@@ -80,6 +80,9 @@ def parse_args():
     p.add_argument("--gauss_pool", default="all", choices=["all", "trusted"],
                    help="data for the label-free Gaussian MLE: all observed stream (as the paper) "
                         "or only seed+accepted. Never affects which samples train the network.")
+    p.add_argument("--vote", default="auto", choices=["auto", "repo", "calibrated"],
+                   help="encoder/decoder vote: repo = raw |pdf gap| (paper); calibrated = held-out-calibrated "
+                        "confidence (trust presets). auto = calibrated for trust presets, repo for baseline")
     p.add_argument("--conformal_alpha", type=float, default=0.10)
     p.add_argument("--drift_window", type=int, default=3)
     p.add_argument("--drift_alpha", type=float, default=0.10)
@@ -135,6 +138,10 @@ def resolve_config(args):
         if getattr(args, k) is None:
             setattr(args, k, v)
     cfg["trust"] = cfg["gate"] != "all"
+    args.vote_resolved = args.vote if args.vote != "auto" else ("calibrated" if cfg["trust"] else "repo")
+    if args.vote_resolved == "calibrated" and not cfg["trust"]:
+        raise ValueError("--vote calibrated needs a trust preset (held-out calibration split)")
+    cfg["vote"] = args.vote_resolved
     if cfg["trust"] and args.calib_frac <= 0:
         raise ValueError("trust presets need --calib_frac > 0 (held-out labelled split)")
     return cfg
@@ -269,6 +276,10 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
             rec.update(T_en=np.nan, T_de=np.nan)
         else:
             engine.refresh(model, dec, pool_x, r)
+            if args.vote_resolved == "calibrated":
+                engine.revote(out)
+                pred = out["pred"]
+                rec.update(pred_attack_rate=pred.mean(), stream_acc=(pred == yb).mean())
             sig = engine.assess(model, dec, out, xb)
             tri = triage(sig["conf"], sig["D_t"], sig["novelty"], sig["agree_pct"], sig["disagree"], gate=cfg["gate"], pred=pred)
             action, risk, rule = tri["action"], tri["risk"], tri["rule"]
@@ -371,13 +382,19 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
     else:
         dec.fit(model, pool_x, pool_y_det, proto_en, proto_de)
     out_t = dec.score(model, x_test)
+    res = {"seed": seed, "acc_test_repo_vote": float((out_t["pred"] == y_test).mean())}
+    if trust:
+        engine.refresh(model, dec, pool_x, 10**9, xai=False)                  # recalibrate for the final model
+        if args.vote_resolved == "calibrated":
+            engine.revote(out_t)
     pred_t = out_t["pred"]
-    res = {"seed": seed}
+    res.update(acc_en_test=float(((out_t["llr_en"] > 0) == y_test).mean()),
+               acc_de_test=float(((out_t["llr_de"] > 0) == y_test).mean()),
+               frac_encoder_votes=float((out_t["branch"] == 0).mean()))
     res.update(detection_metrics(y_test, pred_t))
     p_raw = np.where(out_t["branch"] == 0, sigmoid(out_t["llr_en"]), sigmoid(out_t["llr_de"]))
     res["ece_raw"], res["brier_raw"] = expected_calibration_error(p_raw, y_test), brier(p_raw, y_test)
     if trust:
-        engine.refresh(model, dec, pool_x, 10**9, xai=False)                  # recalibrate for the final model
         p_cal, _, _ = engine._probs(out_t)
         res["ece_cal"], res["brier_cal"] = expected_calibration_error(p_cal, y_test), brier(p_cal, y_test)
         res["T_en"], res["T_de"] = engine.temp_en.T, engine.temp_de.T

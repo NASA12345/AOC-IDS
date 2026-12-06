@@ -88,6 +88,7 @@ class TrustEngine:
             if not self.surrogate.available:
                 print("[warn] neither lightgbm nor shap installed -> XAI disabled")
                 self.use_xai = False
+        self.vote = getattr(args, "vote_resolved", "repo")
         self.cal_agree_sorted = None
         self.last_refit = -10**9
         self.log = {}
@@ -98,6 +99,23 @@ class TrustEngine:
         p_de = self.temp_de.prob(out["llr_de"])
         p = np.where(out["branch"] == 0, p_en, p_de)
         return p, p_en, p_de
+
+    def revote(self, out):
+        """Uncertainty-aware encoder/decoder vote.
+
+        The paper elects the branch with the larger RAW density gap |pdf_a - pdf_n|.
+        Here each branch's evidence is first calibrated on held-out labelled data;
+        the branch with the larger CALIBRATED confidence |p - 0.5| wins. A branch
+        that has become confidently wrong (large T) is automatically down-weighted.
+        Modifies `out` in place (branch, pred, llr, s_G)."""
+        p_en = self.temp_en.prob(out["llr_en"])
+        p_de = self.temp_de.prob(out["llr_de"])
+        use_en = np.abs(p_en - 0.5) > np.abs(p_de - 0.5)
+        out["branch"] = np.where(use_en, 0, 1)
+        out["pred"] = np.where(use_en, out["llr_en"] > 0, out["llr_de"] > 0).astype(np.int64)
+        out["llr"] = np.where(use_en, out["llr_en"], out["llr_de"])
+        out["s_G"] = -out["llr"]
+        return out
 
     def _xai(self, model, proto_en, x):
         r_ig = integrated_gradients(model, proto_en, x, self.ig_baseline,
@@ -112,6 +130,9 @@ class TrustEngine:
         if self.use_calib:
             self.temp_en.fit(out_cal["llr_en"], self.y_cal)
             self.temp_de.fit(out_cal["llr_de"], self.y_cal)
+        acc_vote_repo = float((out_cal["pred"] == self.y_cal).mean())
+        if self.vote == "calibrated":
+            self.revote(out_cal)
         p_cal, _, _ = self._probs(out_cal)
         p_raw = np.where(out_cal["branch"] == 0, 1 / (1 + np.exp(-np.clip(out_cal["llr_en"], -500, 500))),
                          1 / (1 + np.exp(-np.clip(out_cal["llr_de"], -500, 500))))
@@ -119,6 +140,10 @@ class TrustEngine:
         z_seed_n = embed(model, self.x_seed_normal)[0].cpu().numpy().astype(np.float64)
         self.novelty.fit(z_seed_n, out_cal["z_en"][self.y_cal == 0])
         self.log = {"T_en": self.temp_en.T, "T_de": self.temp_de.T,
+                    "acc_en_holdout": float(((out_cal["llr_en"] > 0) == self.y_cal).mean()),
+                    "acc_de_holdout": float(((out_cal["llr_de"] > 0) == self.y_cal).mean()),
+                    "acc_vote_repo_holdout": acc_vote_repo,
+                    "acc_vote_holdout": float((out_cal["pred"] == self.y_cal).mean()),
                     "ece_holdout_raw": expected_calibration_error(p_raw, self.y_cal),
                     "ece_holdout_cal": expected_calibration_error(p_cal, self.y_cal)}
 
