@@ -84,7 +84,7 @@ def parse_args():
                    help="encoder/decoder vote: repo = raw |pdf gap| (paper); calibrated = larger calibrated "
                         "confidence; stacked = held-out-learned fusion; gated = paper vote, but a branch "
                         "whose held-out accuracy is > --gate_margin worse is dropped. "
-                        "auto = gated for trust presets, repo for baseline")
+                        "auto = repo (paper vote) for every preset; the alternatives are kept for ablations only")
     p.add_argument("--gate_margin", type=float, default=0.02)
     p.add_argument("--conformal_alpha", type=float, default=0.10)
     p.add_argument("--drift_window", type=int, default=3)
@@ -141,7 +141,7 @@ def resolve_config(args):
         if getattr(args, k) is None:
             setattr(args, k, v)
     cfg["trust"] = cfg["gate"] != "all"
-    args.vote_resolved = args.vote if args.vote != "auto" else ("gated" if cfg["trust"] else "repo")
+    args.vote_resolved = args.vote if args.vote != "auto" else "repo"
     if args.vote_resolved != "repo" and not cfg["trust"]:
         raise ValueError("--vote calibrated needs a trust preset (held-out calibration split)")
     cfg["vote"] = args.vote_resolved
