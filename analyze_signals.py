@@ -81,6 +81,43 @@ def diagnostics(d, err):
     print(by_rule.round(4).to_string())
 
 
+def override_report(d, err):
+    """Decision-level use of label-aware novelty: a NORMAL verdict whose latent
+    position is far outside the normal cloud is re-labelled ATTACK."""
+    from sklearn.metrics import f1_score
+    pred = d["pred"].to_numpy()
+    y = d["y_true"].to_numpy()
+    nov = d["novelty"].to_numpy()
+    rnd = d["round"].to_numpy()
+    half = rnd < np.median(rnd)
+
+    def stats(p, m):
+        yy, pp = y[m], p[m]
+        fpr = ((pp == 1) & (yy == 0)).sum() / max((yy == 0).sum(), 1)
+        return (pp == yy).mean(), f1_score(yy, pp, zero_division=0), fpr
+
+    print("\n5) Novelty override on the stream (pred NORMAL & novelty > theta -> ATTACK)")
+    rows = []
+    for th in [None, 0.80, 0.85, 0.88, 0.90, 0.92, 0.94, 0.96, 0.98, 0.99]:
+        p = pred.copy()
+        if th is not None:
+            flip = (pred == 0) & (nov > th)
+            p[flip] = 1
+            n_flip, flip_prec = int(flip.sum()), (y[flip] == 1).mean() if flip.any() else np.nan
+        else:
+            n_flip, flip_prec = 0, np.nan
+        a, f, fpr = stats(p, np.ones(len(p), bool))
+        a1, f1h, _ = stats(p, half)
+        a2, f2h, _ = stats(p, ~half)
+        rows.append({"theta": "off" if th is None else th, "acc": a, "f1": f, "fpr": fpr, "flipped": n_flip,
+                     "flip_precision": flip_prec, "acc_1st_half": a1, "acc_2nd_half": a2})
+    r = pd.DataFrame(rows)
+    print(r.round(4).to_string(index=False))
+    best = r.iloc[1:].sort_values("acc", ascending=False).iloc[0]
+    print(f"   best theta by stream accuracy: {best.theta}  (acc {r.acc.iloc[0]:.4f} -> {best.acc:.4f}); "
+          f"choose a theta that is good in BOTH halves, then run with --novelty_override <theta>")
+
+
 def simulate(d, cfg):
     t = FuzzyTriage(cfg)
     out = t(d["conf"].to_numpy(), d["D_t"].to_numpy(), d["novelty"].to_numpy(),
@@ -161,6 +198,7 @@ def main():
     err = (d["pred"] != d["y_true"]).to_numpy()
     print(f"samples={len(d)}  pseudo-label accuracy={1 - err.mean():.4f} (= precision of random acceptance)\n")
     diagnostics(d, err)
+    override_report(d, err)
     if a.search:
         search(d, err, a.target_precision, a.top)
 

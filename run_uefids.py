@@ -86,6 +86,10 @@ def parse_args():
                         "whose held-out accuracy is > --gate_margin worse is dropped. "
                         "auto = repo (paper vote) for every preset; the alternatives are kept for ablations only")
     p.add_argument("--gate_margin", type=float, default=0.02)
+    p.add_argument("--novelty_override", type=float, default=0.0,
+                   help="decision-level evidence fusion (trust presets): a NORMAL verdict whose label-aware "
+                        "novelty percentile exceeds this value is re-labelled ATTACK, for stream pseudo-labels "
+                        "and final test decisions. 0 = off. Choose theta with analyze_signals.py on the TRAINING stream.")
     p.add_argument("--conformal_alpha", type=float, default=0.10)
     p.add_argument("--drift_window", type=int, default=3)
     p.add_argument("--drift_alpha", type=float, default=0.10)
@@ -145,6 +149,9 @@ def resolve_config(args):
     if args.vote_resolved != "repo" and not cfg["trust"]:
         raise ValueError("--vote calibrated needs a trust preset (held-out calibration split)")
     cfg["vote"] = args.vote_resolved
+    if args.novelty_override > 0 and not cfg["trust"]:
+        raise ValueError("--novelty_override needs a trust preset (novelty reference uses the held-out split)")
+    cfg["novelty_override"] = args.novelty_override
     if cfg["trust"] and args.calib_frac <= 0:
         raise ValueError("trust presets need --calib_frac > 0 (held-out labelled split)")
     return cfg
@@ -284,6 +291,13 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
                 pred = out["pred"]
                 rec.update(pred_attack_rate=pred.mean(), stream_acc=(pred == yb).mean())
             sig = engine.assess(model, dec, out, xb)
+            if args.novelty_override > 0:
+                flip = (pred == 0) & (sig["novelty"] > args.novelty_override)
+                pred = pred.copy(); pred[flip] = 1
+                out["pred"] = pred
+                sig["conf"] = np.where(pred == 1, sig["p_cal"], 1.0 - sig["p_cal"])  # confidence in the NEW label
+                rec.update(pred_attack_rate=pred.mean(), stream_acc=(pred == yb).mean(), n_override=int(flip.sum()),
+                           override_precision=float((yb[flip] == 1).mean()) if flip.any() else np.nan)
             tri = triage(sig["conf"], sig["D_t"], sig["novelty"], sig["agree_pct"], sig["disagree"], gate=cfg["gate"], pred=pred)
             action, risk, rule = tri["action"], tri["risk"], tri["rule"]
             accept = action == ACCEPT
@@ -391,6 +405,13 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
         if args.vote_resolved != "repo":
             engine.revote(out_t)
     pred_t = out_t["pred"]
+    if trust and args.novelty_override > 0:
+        nov_t = engine.novelty.percentile(engine.novelty.distance(out_t["z_en"]))
+        res["acc_test_no_override"] = float((pred_t == y_test).mean())
+        flip_t = (pred_t == 0) & (nov_t > args.novelty_override)
+        pred_t = pred_t.copy(); pred_t[flip_t] = 1
+        out_t["pred"] = pred_t
+        res["n_override_test"] = int(flip_t.sum())
     res.update(acc_en_test=float(((out_t["llr_en"] > 0) == y_test).mean()),
                acc_de_test=float(((out_t["llr_de"] > 0) == y_test).mean()),
                frac_encoder_votes=float((out_t["branch"] == 0).mean()))

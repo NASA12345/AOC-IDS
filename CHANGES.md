@@ -57,7 +57,8 @@ To reproduce the repo exactly, run `--preset baseline --norm_fit legacy --crc_va
 9. **Calibration on a compressed logit (fix after the first UNSW run).** The CRC Gaussians are so narrow that the raw log-likelihood ratio reaches ±1e3. A few confidently wrong held-out samples then forced T to around 100, which squashed all confidence to about 0.6. The results were calibrated ECE worse than raw (0.195 vs 0.149), only 47% coverage, and hard normals blocked, giving FPR of 31%. Temperature scaling now acts on sign(llr)·log(1+|llr|), which is monotone, so labels are unchanged. Old behaviour: `--calib_logit raw`.
 10. **Gaussian MLE pool = all observed data** (`--gauss_pool all`, the default), as in paper Alg. 1. This is label-free statistics only; quarantined samples still never change a network weight. Old behaviour: `--gauss_pool trusted`.
 11. **Class-aware evidence (after the UNSW signal analysis, seed 5009 training stream).** d_M measures distance from the *normal* cloud, so it means opposite things per pseudo-label. A "normal" far away is suspicious (AUROC 0.925); an "attack" close by is suspicious (AUROC 0.917 when flipped). Used class-blind it scored 0.36, and the old Q1 rule quarantined 45% of the stream. A_XAI works for attack labels (0.83) but not for normal ones (0.22): for a "normal" verdict the anomaly score is about 0, so both attributions are noise. So: novelty is suspicious when HIGH for normal labels and LOW for attack labels (`--novelty_low_attack`); agreement is used for attack labels only (`--agreement_for attack`); confidence has separate breakpoints per class (`--conf_high_attack`); new rule Q4 = confident but in the wrong latent region → QUARANTINE. The old behaviour is `--class_blind` (keep it as an ablation row). Thresholds are chosen with `analyze_signals.py --search` on the training stream, then fixed for all seeds and presets.
-12. **What to expect from drift here.** In the random-order in-domain stream, seed and stream are iid, so expect `D_t` ≈ 0.01–0.03 and the drift rules to rarely fire. That is correct behaviour. The drift monitor pays off in the shifted-stream experiments (future work).
+12. **Novelty override: decision-level evidence fusion (`--novelty_override θ`, trust presets, default off).** The triage uses label-aware novelty only to decide what to learn from. But on the UNSW training stream, attacks wrongly called normal (96% of all errors) have median novelty 0.927, against 0.487 for genuine normals. So a NORMAL verdict with novelty percentile > θ is re-labelled ATTACK, both for stream pseudo-labels and for final test decisions. θ is chosen with `analyze_signals.py` (section 5) on the TRAINING stream log and must look good in both halves of the stream. Logged: `n_override`, `override_precision` per round; `acc_test_no_override`, `n_override_test`.
+13. **What to expect from drift here.** In the random-order in-domain stream, seed and stream are iid, so expect `D_t` ≈ 0.01–0.03 and the drift rules to rarely fire. That is correct behaviour. The drift monitor pays off in the shifted-stream experiments (future work).
 
 ### Frozen triage thresholds: UNSW-NB15
 Tuned with `analyze_signals.py --search` on seed 5009's **training stream** (log `diag2`), then fixed for every seed and trust preset:
@@ -68,14 +69,14 @@ Single-seed check (5009), baseline → tuned full: F1 90.64 → 90.29, FPR 5.28%
 Findings: (a) about 96% of pseudo-label errors are attacks labelled normal, i.e. silent absorption into the normal profile; (b) confidence carries no signal for attack labels (AUROC 0.45), so it is switched off for them; (c) A_XAI is informative for attack labels (AUROC 0.82) but redundant with label-aware novelty, so `fuzzy` ≈ `fuzzy_xai` is expected.
 NSL-KDD needs its own `diag` run and search (thresholds are tuned per dataset, on training data only).
 
-### Main result so far: the label-budget sweep (UNSW, thresholds frozen at their 20%-tuned values)
-| Labelled seed | Baseline F1 | Full F1 | Δ | Baseline FPR → Full | Contamination baseline → full | Full coverage |
-|---|---|---|---|---|---|---|
-| 20% (5 seeds) | 90.35 ± 0.63 | 90.13 ± 0.64 | −0.2 | 6.2% → 8.8% | 15.2% → 0.73% | 56% |
-| 10% (3 seeds) | 89.02 ± 0.59 | 90.01 ± 0.22 | +1.0 | 17.3% → 9.4% | 13.7% → 0.78% | 63% |
-| 5% (3 seeds) | 85.98 ± 0.35 | 88.00 ± 1.09 | +2.0 | 7.5% → 8.7% | 20.6% → 0.13% | 8.5% |
+### Label-budget sweep (UNSW, 5 seeds each, thresholds frozen at their 20%-tuned values)
+| Labelled seed | Baseline F1 | Full F1 | No-adaptation F1 | Contamination baseline → full | Full coverage |
+|---|---|---|---|---|---|
+| 20% | 90.35 ± 0.63 | 90.13 ± 0.64 | — | 15.2% → 0.73% | 56% |
+| 10% | 88.95 ± 0.61 | 88.87 ± 2.13 | 87.29 ± 2.24 | 15.6% → 0.52% | 45% ± 29 |
+| 5% | 85.99 ± 0.34 | 86.49 ± 4.14 | 86.03 ± 4.28 | 21.2% → 0.17% | 13% ± 16 |
 
-As labels get scarcer, unconditional pseudo-labelling degrades, while triage keeps label precision at about 99% and degrades far less. Still needed: (a) top up 10% and 5% to 5 seeds (`compare_runs.py --merge`); (b) a **no-adaptation control** (`--preset calib --conf_gate 1.01`, which accepts nothing, so the model trains on the seed only). This separates "triage helps" from "less self-training helps"; at 5%, full accepted only 8.5%. Ablations (Jobs B/C) should then be run at 10% labels, where the method wins.
+**Correction:** with 3 seeds, full looked +1.0 / +2.0 F1 ahead at 10% / 5%; with 5 seeds that gap disappears. Conclusions: (1) detection ties at every budget, and full varies more across seeds; (2) contamination falls by 95–99% at every budget; (3) on UNSW the baseline's 15–21% wrong pseudo-labels do not measurably hurt it (at 5%, baseline ≈ no-adaptation), so cleaning them cannot show up as accuracy; (4) the thresholds frozen at 20% labels do not transfer to fewer labels (at least one seed per low budget accepted nothing). A detection gain therefore needs a setting where absorption actually harms the baseline, such as a new or unseen attack family entering the stream, or poisoning ("boiling-frog") of the online learner. NSL-KDD, whose training CSV carries attack families (labels5), is the natural testbed.
 
 ---
 
