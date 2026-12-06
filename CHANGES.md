@@ -1,7 +1,7 @@
 # UEFT-IDS: changes made to the AOC-IDS code (present scope only)
 
 The original `online_training.py` and `utils.py` are left as they were, for reference.
-All new work is in 6 new files:
+All new work is in 7 new files:
 
 | File | Role |
 |---|---|
@@ -11,6 +11,7 @@ All new work is in 6 new files:
 | `trust_engine.py` | Integrated Gradients, plus wiring the trust layer into each stream round |
 | `run_uefids.py` | One runner for the baseline and every ablation preset; logs and summaries over several seeds |
 | `compare_runs.py` | Combines several runs into one ablation table |
+| `analyze_signals.py` | Per-signal error AUROC, and an offline triage simulator / grid search for thresholds (training stream only) |
 
 **Out of scope** (listed as planned/future in the PPT and report): feature-stability screening, CTGAN/VAE augmentation, PSO/GA tuning, shifted-stream construction. None of these are implemented.
 
@@ -55,7 +56,8 @@ To reproduce the repo exactly, run `--preset baseline --norm_fit legacy --crc_va
 8. **No reconstruction term r(x).** The baseline has no reconstruction loss, and the report says it is used only if an auxiliary head is added.
 9. **Calibration on a compressed logit (fix after the first UNSW run).** The CRC Gaussians are so narrow that the raw log-likelihood ratio reaches ±1e3. A few confidently wrong held-out samples then forced T to around 100, which squashed all confidence to about 0.6. The results were calibrated ECE worse than raw (0.195 vs 0.149), only 47% coverage, and hard normals blocked, giving FPR of 31%. Temperature scaling now acts on sign(llr)·log(1+|llr|), which is monotone, so labels are unchanged. Old behaviour: `--calib_logit raw`.
 10. **Gaussian MLE pool = all observed data** (`--gauss_pool all`, the default), as in paper Alg. 1. This is label-free statistics only; quarantined samples still never change a network weight. Old behaviour: `--gauss_pool trusted`.
-11. **What to expect from drift here.** In the random-order in-domain stream, seed and stream are iid, so expect `D_t` ≈ 0.01–0.03 and the drift rules to rarely fire. That is correct behaviour. The drift monitor pays off in the shifted-stream experiments (future work).
+11. **Class-aware evidence (after the UNSW signal analysis, seed 5009 training stream).** d_M measures distance from the *normal* cloud, so it means opposite things per pseudo-label. A "normal" far away is suspicious (AUROC 0.925); an "attack" close by is suspicious (AUROC 0.917 when flipped). Used class-blind it scored 0.36, and the old Q1 rule quarantined 45% of the stream. A_XAI works for attack labels (0.83) but not for normal ones (0.22): for a "normal" verdict the anomaly score is about 0, so both attributions are noise. So: novelty is suspicious when HIGH for normal labels and LOW for attack labels (`--novelty_low_attack`); agreement is used for attack labels only (`--agreement_for attack`); confidence has separate breakpoints per class (`--conf_high_attack`); new rule Q4 = confident but in the wrong latent region → QUARANTINE. The old behaviour is `--class_blind` (keep it as an ablation row). Thresholds are chosen with `analyze_signals.py --search` on the training stream, then fixed for all seeds and presets.
+12. **What to expect from drift here.** In the random-order in-domain stream, seed and stream are iid, so expect `D_t` ≈ 0.01–0.03 and the drift rules to rarely fire. That is correct behaviour. The drift monitor pays off in the shifted-stream experiments (future work).
 
 ---
 

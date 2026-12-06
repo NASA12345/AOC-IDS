@@ -98,6 +98,13 @@ def parse_args():
     p.add_argument("--disagree_high", type=float, nargs=2, default=[0.20, 0.50])
     p.add_argument("--drift_high", type=float, nargs=2, default=[0.10, 0.25])
     p.add_argument("--weights", type=float, nargs=4, default=[0.4, 0.2, 0.2, 0.2], help="w_c w_d w_q w_a")
+    p.add_argument("--conf_high_attack", type=float, nargs=2, default=None,
+                   help="separate confidence breakpoints for ATTACK pseudo-labels")
+    p.add_argument("--novelty_low_attack", type=float, nargs=2, default=[0.90, 0.99],
+                   help="attack label is suspicious when its novelty percentile is BELOW this ramp")
+    p.add_argument("--agreement_for", default="attack", choices=["attack", "both"])
+    p.add_argument("--class_blind", action="store_true",
+                   help="old class-blind novelty/agreement (for the ablation table)")
     p.add_argument("--no_judge_rule", action="store_true",
                    help="accept rule does NOT require encoder/decoder agreement (pure PPT rule)")
     p.add_argument("--flip_in_trust", type=float, default=0.0, help="random flip on accepted labels (ablation)")
@@ -211,7 +218,10 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
                        conf_high=tuple(args.conf_high), conf_low=tuple(args.conf_low),
                        novelty_high=tuple(args.novelty_high), agree_high=tuple(args.agree_high),
                        disagree_high=tuple(args.disagree_high), drift_high=tuple(args.drift_high),
-                       weights=tuple(args.weights), accept_needs_agreeing_judges=not args.no_judge_rule)
+                       weights=tuple(args.weights), accept_needs_agreeing_judges=not args.no_judge_rule,
+                       class_aware=not args.class_blind, novelty_low_attack=tuple(args.novelty_low_attack),
+                       conf_high_attack=tuple(args.conf_high_attack) if args.conf_high_attack else None,
+                       agreement_for=args.agreement_for)
     triage = FuzzyTriage(fcfg)
     trust_rng = np.random.default_rng(seed + 99)
     gen = torch.Generator().manual_seed(seed)
@@ -260,7 +270,7 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
         else:
             engine.refresh(model, dec, pool_x, r)
             sig = engine.assess(model, dec, out, xb)
-            tri = triage(sig["conf"], sig["D_t"], sig["novelty"], sig["agree_pct"], sig["disagree"], gate=cfg["gate"])
+            tri = triage(sig["conf"], sig["D_t"], sig["novelty"], sig["agree_pct"], sig["disagree"], gate=cfg["gate"], pred=pred)
             action, risk, rule = tri["action"], tri["risk"], tri["rule"]
             accept = action == ACCEPT
             labels = pred.copy()
@@ -272,7 +282,7 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
             w_new = sig["conf"] if cfg["controlled"] else np.ones(len(pred))
             engine.after_triage(xb, pred, accept)
             rec.update(engine.log)
-            rec.update({f"rule_{k}": int((rule == k).sum()) for k in ("A1", "Q0", "Q1", "Q2", "Q3", "R1", "R2", "C0", "C1")})
+            rec.update({f"rule_{k}": int((rule == k).sum()) for k in ("A1", "Q0", "Q1", "Q2", "Q3", "Q4", "R1", "R2", "C0", "C1")})
             rec.update({k: v for k, v in sig["drift_info"].items()})
             rec.update(mean_conf=sig["conf"].mean(), mean_entropy=sig["entropy"].mean(),
                        mean_novelty=sig["novelty"].mean(), mean_disagree=sig["disagree"].mean(),

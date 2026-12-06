@@ -317,6 +317,17 @@ class FuzzyConfig:
     conf_gate: float = 0.95             # threshold for the calibrated-confidence-only ablation
     accept_cap: float = 1.0             # max fraction of a batch admitted (rate cap)
     accept_needs_agreeing_judges: bool = True
+    # --- class-aware evidence (added after the UNSW signal analysis) ---
+    # d_M measures distance from the NORMAL cloud, so its meaning depends on the
+    # pseudo-label: a "normal" far from the cloud is suspicious, an "attack" that
+    # sits close to it is suspicious. On UNSW: AUROC 0.925 (pred normal, high = bad)
+    # and 0.917 (pred attack, LOW = bad) vs 0.36 when used class-blind.
+    class_aware: bool = True
+    novelty_low_attack: tuple = (0.90, 0.99)   # attack label suspicious if novelty pct below this ramp
+    conf_high_attack: tuple = None             # None -> same as conf_high
+    # A_XAI explains the anomaly score; for a "normal" verdict the score is ~0 and
+    # attributions are noise (AUROC 0.22, inverted), for "attack" it works (0.83).
+    agreement_for: str = "attack"              # attack | both
 
 
 RULE_TEXT = {
@@ -327,6 +338,7 @@ RULE_TEXT = {
     "Q0": "no rule fired strongly -> QUARANTINE (hold)",
     "Q2": "accept rule fired but risk R > r_max -> QUARANTINE",
     "Q3": "batch admission cap reached -> QUARANTINE",
+    "Q4": "confident but latent position contradicts the label -> QUARANTINE",
     "C1": "calibrated confidence >= gate -> ACCEPT",
     "C0": "calibrated confidence < gate -> QUARANTINE",
     "ALL": "unconditional admission (baseline)",
@@ -337,24 +349,38 @@ class FuzzyTriage:
     def __init__(self, cfg: FuzzyConfig):
         self.cfg = cfg
 
-    def memberships(self, conf, drift, novelty, agreement, disagree):
+    def memberships(self, conf, drift, novelty, agreement, disagree, pred=None):
         c = self.cfg
+        n = len(conf)
+        aware = c.class_aware and pred is not None
+        pred = np.zeros(n, dtype=int) if pred is None else np.asarray(pred)
+        is_att = pred == 1
+        ch_a = c.conf_high_attack or c.conf_high
+        conf_high = ramp_up(conf, *c.conf_high)
+        if aware:
+            conf_high = np.where(is_att, ramp_up(conf, *ch_a), conf_high)
+        nov_n = ramp_up(novelty, *c.novelty_high)
+        susp = np.where(is_att, ramp_down(novelty, *c.novelty_low_attack), nov_n) if aware else nov_n
+        agr = np.asarray(agreement, dtype=np.float64)
+        agree_high = ramp_up(agr, *c.agree_high)
+        if aware and c.agreement_for == "attack":
+            agree_high = np.where(is_att, agree_high, 1.0)
         mu = {
-            "conf_high": ramp_up(conf, *c.conf_high),
+            "conf_high": conf_high,
             "conf_low": ramp_down(conf, *c.conf_low),
             "drift_high": ramp_up(drift, *c.drift_high),
-            "nov_high": ramp_up(novelty, *c.novelty_high),
-            "agree_high": ramp_up(agreement, *c.agree_high),
+            "nov_high": susp,              # "latent position inconsistent with the label"
+            "agree_high": agree_high,
             "dis_high": ramp_up(disagree, *c.disagree_high),
         }
         mu["conf_med"] = np.clip(1.0 - np.maximum(mu["conf_high"], mu["conf_low"]), 0.0, 1.0)
-        return mu
+        return mu, aware
 
-    def __call__(self, conf, drift, novelty, agreement, disagree, gate: str = "fuzzy"):
+    def __call__(self, conf, drift, novelty, agreement, disagree, gate: str = "fuzzy", pred=None):
         c = self.cfg
         n = len(conf)
         drift = np.broadcast_to(np.asarray(drift, dtype=np.float64), (n,))
-        mu = self.memberships(conf, drift, novelty, agreement, disagree)
+        mu, aware = self.memberships(conf, drift, novelty, agreement, disagree, pred)
         w_c, w_d, w_q, w_a = c.weights
         # Auditable risk score. NOTE: the PPT writes w_c*mu_conf; for R to be a
         # *risk*, the confidence term must be LOW confidence, i.e. 1 - mu_conf_high.
@@ -372,16 +398,23 @@ class FuzzyTriage:
             acc_terms = [mu["conf_high"], 1.0 - mu["drift_high"], mu["agree_high"]]
             if c.accept_needs_agreeing_judges:
                 acc_terms.append(1.0 - mu["dis_high"])
-            s = np.stack([
+            if aware:
+                acc_terms.append(1.0 - mu["nov_high"])
+            strengths = [
                 np.minimum.reduce(acc_terms),                                   # A1
                 np.minimum(mu["conf_med"], mu["nov_high"]),                      # Q1
                 np.minimum(mu["conf_high"], mu["drift_high"]),                   # R1
                 np.minimum(mu["conf_low"], np.maximum(mu["nov_high"], mu["dis_high"])),  # R2
-            ])
+            ]
+            acts, names = [ACCEPT, QUARANTINE, REVIEW, REVIEW], ["A1", "Q1", "R1", "R2"]
+            if aware:
+                strengths.append(np.minimum(mu["conf_high"], mu["nov_high"]))   # Q4
+                acts.append(QUARANTINE); names.append("Q4")
+            s = np.stack(strengths)
             best = s.argmax(axis=0)
             strength = s.max(axis=0)
-            action = np.array([ACCEPT, QUARANTINE, REVIEW, REVIEW])[best]
-            rule = np.array(["A1", "Q1", "R1", "R2"], dtype=object)[best]
+            action = np.array(acts)[best]
+            rule = np.array(names, dtype=object)[best]
             weak = strength < c.min_strength
             action[weak], rule[weak] = QUARANTINE, "Q0"
             risky = (action == ACCEPT) & (risk > c.r_max)
