@@ -1,7 +1,7 @@
 # UEFT-IDS: changes made to the AOC-IDS code (present scope only)
 
 The original `online_training.py` and `utils.py` are left as they were, for reference.
-All new work is in 7 new files:
+All new work is in 8 new files:
 
 | File | Role |
 |---|---|
@@ -12,6 +12,7 @@ All new work is in 7 new files:
 | `run_uefids.py` | One runner for the baseline and every ablation preset; logs and summaries over several seeds |
 | `compare_runs.py` | Combines several runs into one ablation table |
 | `analyze_signals.py` | Per-signal error AUROC, and an offline triage simulator / grid search for thresholds (training stream only) |
+| `distill_check.py` | CPU-only check of a supervised "student" (LightGBM) trained on seed + trust-accepted pseudo-labels vs seed-only / all-noisy / oracle, scored on the test CSV |
 
 **Out of scope** (listed as planned/future in the PPT and report): feature-stability screening, CTGAN/VAE augmentation, PSO/GA tuning, shifted-stream construction. None of these are implemented.
 
@@ -77,6 +78,14 @@ NSL-KDD needs its own `diag` run and search (thresholds are tuned per dataset, o
 | 5% | 85.99 ± 0.34 | 86.49 ± 4.14 | 86.03 ± 4.28 | 21.2% → 0.17% | 13% ± 16 |
 
 **Correction:** with 3 seeds, full looked +1.0 / +2.0 F1 ahead at 10% / 5%; with 5 seeds that gap disappears. Conclusions: (1) detection ties at every budget, and full varies more across seeds; (2) contamination falls by 95–99% at every budget; (3) on UNSW the baseline's 15–21% wrong pseudo-labels do not measurably hurt it (at 5%, baseline ≈ no-adaptation), so cleaning them cannot show up as accuracy; (4) the thresholds frozen at 20% labels do not transfer to fewer labels (at least one seed per low budget accepted nothing). A detection gain therefore needs a setting where absorption actually harms the baseline, such as a new or unseen attack family entering the stream, or poisoning ("boiling-frog") of the online learner. NSL-KDD, whose training CSV carries attack families (labels5), is the natural testbed.
+
+### Novelty override result (UNSW, θ = 0.96 chosen from the seed-5009 training-stream log `diag3`, frozen before testing)
+| Labelled seed | Baseline F1 | Full F1 | **Full + override F1** | Acc baseline → override | FPR baseline → override | ECE baseline (raw) → override (cal) |
+|---|---|---|---|---|---|---|
+| 20% | 90.35 ± 0.63 | 90.13 ± 0.64 | **90.41 ± 0.30** | 89.83 → 89.49 | 6.2% → 11.0% | 0.097 → 0.052 |
+| 10% | 88.95 ± 0.61 | 88.87 ± 2.13 | **89.97 ± 0.23** | 87.90 → 88.94 | 12.75% → 12.3% | 0.118 → 0.087 |
+
+Reading: (1) at 10% labels, +1.0 F1 and +1.0 accuracy over the baseline with 2.7× lower seed variance, equal FPR, better calibration and 95% less contamination; (2) at 20%, an F1 tie with half the variance, but FPR +4.8 points; (3) most of the gain comes from training on override-corrected pseudo-labels (`acc_test_no_override` is already ≥ baseline). The test-time relabelling itself costs a little accuracy at 20% because test normals are shifted, and mainly rescues weak runs at 10%; (4) the encoder no longer degraded in any seed (seed 5011: 0.903 vs 0.872 in Job A), hence the much lower variance. To do: 5% budget with override (completeness), a paired significance test, ablations at 10% (override without triage, without controlled update, class-blind), and NSL.
 
 ---
 
