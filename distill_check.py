@@ -19,6 +19,14 @@ Variants (all evaluated on the official TEST csv):
   E  seed + all stream, override-corrected labels
   O  oracle               : every training row with its TRUE label (upper bound)
 True stream labels are used only to report label precision and for the oracle row.
+
+Two evaluations are printed:
+  OFFICIAL : train on seed + whole stream, score on the official test CSV
+             (UNSW's official test set is distribution-shifted; there even the
+             TRUE-label oracle scores below noisy labels, so it cannot measure
+             the value of label quality)
+  IN-DIST  : train on seed + FIRST half of the stream, score on the SECOND half
+             (true labels), i.e. unseen data from the training distribution
 """
 import argparse
 import glob
@@ -82,37 +90,47 @@ def main():
         ovr[(pred == 0) & (d["novelty"].to_numpy() > a.override)] = 1
     y_stream_true = y[s_idx]
 
-    variants = {
-        "A  seed only": (seed_rows, y[seed_rows], None),
-        "B  seed + all stream (network labels)": (np.r_[seed_rows, s_idx], np.r_[y[seed_rows], pred], pred == y_stream_true),
-        "C  seed + ACCEPTED (triage)": (np.r_[seed_rows, s_idx[acc_mask]], np.r_[y[seed_rows], pred[acc_mask]],
-                                        (pred == y_stream_true)[acc_mask]),
-    }
-    if a.override > 0 and "novelty" in d:
-        variants["C+ seed + ACCEPTED, override labels"] = (np.r_[seed_rows, s_idx[acc_mask]],
-                                                          np.r_[y[seed_rows], ovr[acc_mask]],
-                                                          (ovr == y_stream_true)[acc_mask])
-        variants["E  seed + all stream, override labels"] = (np.r_[seed_rows, s_idx], np.r_[y[seed_rows], ovr],
-                                                            ovr == y_stream_true)
-    variants["O  oracle: all train, TRUE labels"] = (np.arange(len(y)), y, None)
+    rnd = d["round"].to_numpy() if "round" in d else np.arange(len(d))
+    first = rnd < np.median(rnd)
 
+    def build(mask):
+        v = {
+            "A  seed only": (seed_rows, y[seed_rows], None),
+            "B  seed + stream (network labels)": (np.r_[seed_rows, s_idx[mask]], np.r_[y[seed_rows], pred[mask]],
+                                                   (pred == y_stream_true)[mask]),
+            "C  seed + ACCEPTED (triage)": (np.r_[seed_rows, s_idx[mask & acc_mask]],
+                                            np.r_[y[seed_rows], pred[mask & acc_mask]],
+                                            (pred == y_stream_true)[mask & acc_mask]),
+        }
+        if a.override > 0 and "novelty" in d:
+            v["C+ seed + ACCEPTED, override labels"] = (np.r_[seed_rows, s_idx[mask & acc_mask]],
+                                                       np.r_[y[seed_rows], ovr[mask & acc_mask]],
+                                                       (ovr == y_stream_true)[mask & acc_mask])
+        v["O  oracle: seed + stream, TRUE labels"] = (np.r_[seed_rows, s_idx[mask]], np.r_[y[seed_rows], y_stream_true[mask]], None)
+        return v
+
+    passes = [("OFFICIAL test csv", build(np.ones(len(s_idx), bool)), Xt, yt),
+              ("IN-DIST (2nd half of stream)", build(first), X[s_idx[~first]], y_stream_true[~first])]
+    net_indist = (pred[~first] == y_stream_true[~first]).mean()
     print(f"dataset={a.dataset} model={a.model} seed rows={len(seed_rows)} stream={len(s_idx)} "
           f"accepted={acc_mask.sum()} ({acc_mask.mean():.1%})  log={files[0]}")
     rows = []
-    for name, (r, lab, ok) in variants.items():
-        t0 = time.time()
-        m = make_model(a.model, a.seed).fit(X[r], lab)
-        res = metrics(yt, m.predict(Xt))
-        res.update(variant=name, n_train=len(r),
-                   stream_label_precision=float(np.mean(ok)) if ok is not None and len(ok) else np.nan,
-                   fit_s=round(time.time() - t0, 1))
-        rows.append(res)
-        print(f"  {name:42s} acc={res['acc']:.4f} f1={res['f1']:.4f} fpr={res['fpr']:.4f} "
-              f"(train n={len(r)}, label prec={res['stream_label_precision']:.4f})")
-    out = pd.DataFrame(rows)[["variant", "n_train", "stream_label_precision", "acc", "f1", "macro_f1", "fpr", "fnr", "fit_s"]]
+    for pname, vs, Xe, ye in passes:
+        print(f"\n== {pname} ==")
+        for name, (r, lab, ok) in vs.items():
+            t0 = time.time()
+            m = make_model(a.model, a.seed).fit(X[r], lab)
+            res = metrics(ye, m.predict(Xe))
+            res.update(eval=pname, variant=name, n_train=len(r),
+                       stream_label_precision=float(np.mean(ok)) if ok is not None and len(ok) else np.nan,
+                       fit_s=round(time.time() - t0, 1))
+            rows.append(res)
+            print(f"  {name:40s} acc={res['acc']:.4f} f1={res['f1']:.4f} fpr={res['fpr']:.4f} "
+                  f"(train n={len(r)}, label prec={res['stream_label_precision']:.4f})")
+    out = pd.DataFrame(rows)[["eval", "variant", "n_train", "stream_label_precision", "acc", "f1", "macro_f1", "fpr", "fnr", "fit_s"]]
     print("\n" + out.round(4).to_string(index=False))
-    print("\nReference (5 seeds, same test csv): AOC-IDS baseline acc 0.8983 / F1 0.9035; "
-          "full+override acc 0.8949 / F1 0.9041")
+    print(f"\nReference: the online network's own accuracy on the same in-dist half = {net_indist:.4f}; "
+          "official test (5 seeds): AOC-IDS baseline acc 0.8983 / F1 0.9035")
     if a.csv:
         out.to_csv(a.csv, index=False)
 

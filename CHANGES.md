@@ -87,6 +87,17 @@ NSL-KDD needs its own `diag` run and search (thresholds are tuned per dataset, o
 
 Reading: (1) at 10% labels, +1.0 F1 and +1.0 accuracy over the baseline with 2.7× lower seed variance, equal FPR, better calibration and 95% less contamination; (2) at 20%, an F1 tie with half the variance, but FPR +4.8 points; (3) most of the gain comes from training on override-corrected pseudo-labels (`acc_test_no_override` is already ≥ baseline). The test-time relabelling itself costs a little accuracy at 20% because test normals are shifted, and mainly rescues weak runs at 10%; (4) the encoder no longer degraded in any seed (seed 5011: 0.903 vs 0.872 in Job A), hence the much lower variance. To do: 5% budget with override (completeness), a paired significance test, ablations at 10% (override without triage, without controlled update, class-blind), and NSL.
 
+### Key finding: the UNSW official test split cannot measure label quality (`distill_check.py`, diag3 log, seed 5009, sklearn HistGradientBoosting student)
+| Student trained on | Official test acc | In-distribution acc (2nd half of stream) |
+|---|---|---|
+| A: seed only (true labels) | 0.875 | 0.953 |
+| B: seed + stream, network pseudo-labels (84–86% correct) | 0.901 | 0.869 |
+| C: seed + triage-accepted (98% correct) | 0.893 | 0.949 |
+| O: oracle, seed + stream with TRUE labels | 0.874 | 0.958 |
+| The online AOC-IDS network itself | 0.898 (5-seed baseline) | 0.874 |
+
+(1) On UNSW's official test CSV, the TRUE-label oracle scores **below** noisy pseudo-labels, so that split penalises label correctness. This is why no label-cleaning gain could appear there. (2) In-distribution, label quality decides everything: noisy self-labelling costs a supervised student 8.9 points, and triage recovers to within 0.9 of the oracle. (3) A supervised student is far stronger in-distribution than the contrastive network (about 0.95 vs 0.87). (4) Prequential (test-then-train) accuracy of the network itself is not improved by triage (20%: baseline 0.887 vs full 0.868), because the contrastive network tolerates pseudo-label noise. (5) At 20% labels the seed alone already saturates the student (A ≈ C). Pseudo-labels can only add value when labels are scarce. Next: `--log_samples` runs at 5% and 2% labels, then `distill_check.py` on each.
+
 ---
 
 ## 3. How to run (Kaggle notebook: prefix each line with `!`)
