@@ -79,9 +79,13 @@ class TrustEngine:
         if self.use_drift:
             self.drift = DriftMonitor(window=args.drift_window, ema_alpha=args.drift_alpha,
                                       reservoir_cap=args.reservoir_cap, seed=seed)
-            # frozen day-1 reference = HELD-OUT labelled normals (not trained on,
-            # so it is comparable with unseen stream samples)
-            self.drift.init(cal_normal if len(cal_normal) >= 50 else x_seed_normal)
+            self.drift_mode = getattr(args, "drift_mode", "all")
+            if self.drift_mode == "all":
+                # frozen reference = the whole held-out split: never trained on and with the
+                # same class mix as the stream, so an iid stream reads as no drift.
+                self.drift.init(x_cal)
+            else:  # legacy: held-out NORMALS vs predicted normals (biased by misclassified attacks)
+                self.drift.init(cal_normal if len(cal_normal) >= 50 else x_seed_normal)
         self.surrogate = None
         if self.use_xai:
             self.surrogate = SurrogateExplainer(seed=seed)
@@ -221,7 +225,7 @@ class TrustEngine:
         if self.use_drift:
             z_frozen = embed(model, self.drift.frozen_x)[0].cpu().numpy().astype(np.float64)
             z_slow = embed(model, self.drift.reservoir_x)[0].cpu().numpy().astype(np.float64)
-            z_cur = out["z_en"][pred == 0]          # drift of what the model calls normal
+            z_cur = out["z_en"] if self.drift_mode == "all" else out["z_en"][pred == 0]
             dinfo = self.drift.measure(z_frozen, z_slow, z_cur)
         else:
             dinfo = {"D_t": 0.0, "D_raw": 0.0, "psi_frozen": np.nan, "psi_slow": np.nan, "wasserstein": np.nan}
@@ -240,5 +244,8 @@ class TrustEngine:
 
     def after_triage(self, xb, pred, accept_mask):
         if self.drift is not None:
-            m = torch.as_tensor(accept_mask & (pred == 0), device=xb.device)
-            self.drift.update_reservoir(xb[m])
+            if self.drift_mode == "all":
+                self.drift.update_reservoir(xb)       # slow reference = recent traffic (label-free)
+            else:
+                m = torch.as_tensor(accept_mask & (pred == 0), device=xb.device)
+                self.drift.update_reservoir(xb[m])

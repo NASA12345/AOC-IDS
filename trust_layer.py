@@ -186,9 +186,17 @@ class LatentNovelty:
 # --------------------------------------------------------------------------- #
 # Latent drift monitor  (PPT slide 11, report Eq. 4)
 # --------------------------------------------------------------------------- #
-def psi(ref: np.ndarray, cur: np.ndarray, n_bins: int = 10, eps: float = 1e-4) -> float:
+def psi(ref: np.ndarray, cur: np.ndarray, n_bins: int = 10, eps: float = 1e-4,
+        bias_correct: bool = True) -> float:
     """Mean over latent dimensions of PSI = sum_i (c_i - r_i) ln(c_i / r_i),
-    with quantile bins taken from the reference."""
+    with quantile bins taken from the reference.
+
+    bias_correct: PSI of two samples from the SAME distribution is not 0; it is
+    about (B-1)(1/n_ref + 1/n_cur) (chi-square approximation). That expectation is
+    subtracted, and fewer bins are used when the reference is small, so that a
+    tiny held-out split does not read as permanent drift."""
+    if bias_correct:
+        n_bins = int(min(n_bins, max(4, len(ref) // 25)))
     vals = []
     q = np.linspace(0, 1, n_bins + 1)
     for j in range(ref.shape[1]):
@@ -198,7 +206,10 @@ def psi(ref: np.ndarray, cur: np.ndarray, n_bins: int = 10, eps: float = 1e-4) -
         edges[0], edges[-1] = -np.inf, np.inf
         r = np.clip(np.histogram(ref[:, j], edges)[0] / len(ref), eps, None)
         c = np.clip(np.histogram(cur[:, j], edges)[0] / len(cur), eps, None)
-        vals.append(float(np.sum((c - r) * np.log(c / r))))
+        v = float(np.sum((c - r) * np.log(c / r)))
+        if bias_correct:
+            v = max(0.0, v - (len(edges) - 2) * (1.0 / len(ref) + 1.0 / len(cur)))
+        vals.append(v)
     return float(np.mean(vals)) if vals else 0.0
 
 

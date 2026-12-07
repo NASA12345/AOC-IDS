@@ -91,6 +91,9 @@ def parse_args():
                         "novelty percentile exceeds this value is re-labelled ATTACK, for stream pseudo-labels "
                         "and final test decisions. 0 = off. Choose theta with analyze_signals.py on the TRAINING stream.")
     p.add_argument("--conformal_alpha", type=float, default=0.10)
+    p.add_argument("--drift_mode", default="all", choices=["all", "pred_normal"],
+                   help="all = whole batch vs whole held-out split + recent-traffic reservoir, bias-corrected PSI "
+                        "(default); pred_normal = old monitor (predicted normals vs held-out normals)")
     p.add_argument("--drift_window", type=int, default=3)
     p.add_argument("--drift_alpha", type=float, default=0.10)
     p.add_argument("--reservoir_cap", type=int, default=5000)
