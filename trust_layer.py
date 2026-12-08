@@ -12,7 +12,7 @@ Torch-dependent parts (Integrated Gradients, orchestration) live in trust_engine
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 from scipy.optimize import minimize_scalar
@@ -72,42 +72,6 @@ class TemperatureScaler:
 
     def prob(self, llr):
         return sigmoid(self._g(llr) / self.T)
-
-
-class StackedVote:
-    """Learned encoder/decoder fusion on the held-out labelled split.
-
-    z = a_en * g(llr_en) + a_de * g(llr_de) + b,  a_en, a_de >= 0,  p = sigmoid(z)
-    with g(z) = sign(z) log(1 + |z|). Fit by logistic NLL (3 parameters). A branch
-    that is wrong on held-out data gets a weight near 0, so a degraded branch can
-    no longer dominate the vote however extreme its likelihood ratios are."""
-
-    def __init__(self):
-        self.a_en, self.a_de, self.b = 1.0, 1.0, 0.0
-        self.fitted = False
-
-    @staticmethod
-    def _g(z):
-        z = np.asarray(z, dtype=np.float64)
-        return np.sign(z) * np.log1p(np.abs(z))
-
-    def fit(self, llr_en, llr_de, y, init=(1.0, 1.0)):
-        from scipy.optimize import minimize
-        ge, gd = self._g(llr_en), self._g(llr_de)
-        y = np.asarray(y, dtype=np.float64)
-
-        def nll(w):
-            z = w[0] * ge + w[1] * gd + w[2]
-            return np.mean(y * np.logaddexp(0.0, -z) + (1.0 - y) * np.logaddexp(0.0, z))
-
-        res = minimize(nll, x0=[init[0], init[1], 0.0], method="L-BFGS-B",
-                       bounds=[(0.0, None), (0.0, None), (None, None)])
-        self.a_en, self.a_de, self.b = map(float, res.x)
-        self.fitted = (self.a_en + self.a_de) > 1e-6
-        return self
-
-    def logit(self, llr_en, llr_de):
-        return self.a_en * self._g(llr_en) + self.a_de * self._g(llr_de) + self.b
 
 
 def entropy(p_attack) -> np.ndarray:

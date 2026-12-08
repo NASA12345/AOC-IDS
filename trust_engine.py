@@ -17,8 +17,8 @@ import torch
 import torch.nn.functional as F
 
 from model_core import embed
-from trust_layer import (ConformalScorer, DriftMonitor, LatentNovelty, StackedVote, SurrogateExplainer,
-                         TemperatureScaler, ecdf, sigmoid, entropy, expected_calibration_error,
+from trust_layer import (ConformalScorer, DriftMonitor, LatentNovelty, SurrogateExplainer,
+                         TemperatureScaler, ecdf, entropy, expected_calibration_error,
                          explanation_agreement)
 
 
@@ -92,10 +92,6 @@ class TrustEngine:
             if not self.surrogate.available:
                 print("[warn] neither lightgbm nor shap installed -> XAI disabled")
                 self.use_xai = False
-        self.vote = getattr(args, "vote_resolved", "repo")
-        self.stack = StackedVote()
-        self.gate_choice = "both"        # gated vote: both | en | de
-        self.gate_margin = getattr(args, "gate_margin", 0.02)
         self.cal_agree_sorted = None
         self.last_refit = -10**9
         self.log = {}
@@ -104,48 +100,8 @@ class TrustEngine:
     def _probs(self, out):
         p_en = self.temp_en.prob(out["llr_en"])
         p_de = self.temp_de.prob(out["llr_de"])
-        if "p_stack" in out:                      # stacked vote: fused probability
-            return out["p_stack"], p_en, p_de
         p = np.where(out["branch"] == 0, p_en, p_de)
         return p, p_en, p_de
-
-    def revote(self, out):
-        """Uncertainty-aware encoder/decoder vote.
-
-        The paper elects the branch with the larger RAW density gap |pdf_a - pdf_n|.
-        Here each branch's evidence is first calibrated on held-out labelled data;
-        the branch with the larger CALIBRATED confidence |p - 0.5| wins. A branch
-        that has become confidently wrong (large T) is automatically down-weighted.
-        Modifies `out` in place (branch, pred, llr, s_G)."""
-        if self.vote == "gated":
-            # judge health check: keep the paper's vote while both branches are
-            # healthy on held-out labels; drop a branch that is clearly worse.
-            if self.gate_choice == "both":
-                return out
-            use_en = np.full(len(out["pred"]), self.gate_choice == "en")
-            out["branch"] = np.where(use_en, 0, 1)
-            out["pred"] = np.where(use_en, out["llr_en"] > 0, out["llr_de"] > 0).astype(np.int64)
-            out["llr"] = np.where(use_en, out["llr_en"], out["llr_de"])
-            out["s_G"] = -out["llr"]
-            return out
-        if self.vote == "stacked" and self.stack.fitted:
-            z = self.stack.logit(out["llr_en"], out["llr_de"])
-            ce = self.stack.a_en * np.abs(StackedVote._g(out["llr_en"]))
-            cd = self.stack.a_de * np.abs(StackedVote._g(out["llr_de"]))
-            out["branch"] = np.where(ce > cd, 0, 1)          # dominant branch (for logging)
-            out["pred"] = (z > 0).astype(np.int64)
-            out["p_stack"] = sigmoid(z)
-            out["llr"] = z
-            out["s_G"] = -z
-            return out
-        p_en = self.temp_en.prob(out["llr_en"])
-        p_de = self.temp_de.prob(out["llr_de"])
-        use_en = np.abs(p_en - 0.5) > np.abs(p_de - 0.5)
-        out["branch"] = np.where(use_en, 0, 1)
-        out["pred"] = np.where(use_en, out["llr_en"] > 0, out["llr_de"] > 0).astype(np.int64)
-        out["llr"] = np.where(use_en, out["llr_en"], out["llr_de"])
-        out["s_G"] = -out["llr"]
-        return out
 
     def _xai(self, model, proto_en, x):
         r_ig = integrated_gradients(model, proto_en, x, self.ig_baseline,
@@ -163,18 +119,6 @@ class TrustEngine:
         acc_vote_repo = float((out_cal["pred"] == self.y_cal).mean())
         acc_en_h = float(((out_cal["llr_en"] > 0) == self.y_cal).mean())
         acc_de_h = float(((out_cal["llr_de"] > 0) == self.y_cal).mean())
-        if self.vote == "gated":
-            if acc_en_h < acc_de_h - self.gate_margin:
-                self.gate_choice = "de"
-            elif acc_de_h < acc_en_h - self.gate_margin:
-                self.gate_choice = "en"
-            else:
-                self.gate_choice = "both"
-        if self.vote == "stacked":
-            self.stack.fit(out_cal["llr_en"], out_cal["llr_de"], self.y_cal,
-                           init=(1.0 / self.temp_en.T, 1.0 / self.temp_de.T))
-        if self.vote in ("calibrated", "stacked", "gated"):
-            self.revote(out_cal)
         p_cal, _, _ = self._probs(out_cal)
         p_raw = np.where(out_cal["branch"] == 0, 1 / (1 + np.exp(-np.clip(out_cal["llr_en"], -500, 500))),
                          1 / (1 + np.exp(-np.clip(out_cal["llr_de"], -500, 500))))
@@ -184,11 +128,7 @@ class TrustEngine:
         self.log = {"T_en": self.temp_en.T, "T_de": self.temp_de.T,
                     "acc_en_holdout": acc_en_h,
                     "acc_de_holdout": acc_de_h,
-                    "vote_gate": {"both": 0, "en": 1, "de": 2}[self.gate_choice] if self.vote == "gated" else np.nan,
                     "acc_vote_repo_holdout": acc_vote_repo,
-                    "acc_vote_holdout": float((out_cal["pred"] == self.y_cal).mean()),
-                    "w_en": self.stack.a_en if self.vote == "stacked" else np.nan,
-                    "w_de": self.stack.a_de if self.vote == "stacked" else np.nan,
                     "ece_holdout_raw": expected_calibration_error(p_raw, self.y_cal),
                     "ece_holdout_cal": expected_calibration_error(p_cal, self.y_cal)}
 

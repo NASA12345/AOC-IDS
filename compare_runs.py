@@ -53,7 +53,7 @@ def main():
                 row["_" + label] = mean[k]
         rows.append(row)
     df = pd.DataFrame(rows).sort_values(["dataset", "run"])
-    for ds, g in df.groupby("dataset"):
+    for _, g in df.groupby("dataset"):
         base = g[g.preset == "baseline"]
         if len(base) and "_Time(s)" in df:
             t0 = base["_Time(s)"].iloc[0]
