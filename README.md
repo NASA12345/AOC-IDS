@@ -154,6 +154,11 @@ epochs, flip 5%, interval 2784.
 CSVs hold heavy-tailed raw counts, which plain MinMax squashes to about 0. The transform is element-wise and label-free.
 Always use the same value for the baseline and the method; the reported tables use the default (`none`).
 
+**Quarantine re-scoring (experimental).** `--requeue K` (trust presets) re-scores each QUARANTINE sample in up to K
+later rounds with the updated model; if the triage now accepts it, it joins the training pool. Logged per round as
+`requeue_scored`, `requeue_promoted`, `requeue_promoted_precision`; per seed as `stream_promoted`. Default 0 (off), as in
+all reported runs.
+
 **Splitting seeds across jobs or GPUs.** Use `--seed0` and `--seeds`, then pool the jobs with `--merge`. Jobs with
 the same dataset, preset and tag are merged into one row.
 
@@ -174,7 +179,7 @@ Each run writes `results/<dataset>_<preset>[_<tag>]_<time>-s<seed0>/`:
 | File | Content |
 |---|---|
 | `config.json` | Every setting, for exact reproduction |
-| `per_seed.csv`, `summary.json`, `summary.csv` | Final test metrics per seed and mean ± SD: accuracy, F1, macro-F1, FPR/FNR, ECE/Brier (raw and calibrated), per-family recall (NSL-KDD), coverage, accepted precision, contamination, error capture, time |
+| `per_seed.csv`, `summary.json`, `summary.csv` | Final test metrics per seed and mean ± SD: accuracy, F1, macro-F1, FPR/FNR, AUROC / AUPRC / FPR at 95% TPR (raw score; `cal_*` on calibrated probability), ECE/Brier (raw and calibrated), per-family recall (NSL-KDD), coverage, accepted precision, contamination, error capture, time |
 | `rounds_seed*.csv` | One row per stream round: rule counts, coverage, contamination, drift D_t, temperatures, A_XAI, surrogate R², timings |
 | `alerts_seed*.txt` | Analyst-style alerts: label, confidence, drift, top features, fired rule, adaptation decision |
 | `samples_seed*.csv.gz` | Every signal for every stream sample (only with `--log_samples`; input to `analyze_signals.py` / `distill_check.py`) |

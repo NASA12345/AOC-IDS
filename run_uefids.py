@@ -31,7 +31,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
-from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, precision_score, recall_score
+from sklearn.metrics import (accuracy_score, average_precision_score, confusion_matrix, f1_score, precision_score,
+                             recall_score, roc_auc_score, roc_curve)
 from sklearn.model_selection import train_test_split
 from torch.utils.data import DataLoader, TensorDataset, WeightedRandomSampler
 
@@ -118,6 +119,10 @@ def parse_args():
     p.add_argument("--no_judge_rule", action="store_true",
                    help="accept rule does NOT require encoder/decoder agreement (pure PPT rule)")
     p.add_argument("--flip_in_trust", type=float, default=0.0, help="random flip on accepted labels (ablation)")
+    p.add_argument("--requeue", type=int, default=0,
+                   help="trust presets: re-score QUARANTINE samples in up to this many later rounds with the "
+                        "updated model; a re-scored sample that the triage now ACCEPTs joins the training pool. "
+                        "0 = off (quarantine is final, as in all reported runs)")
     # ablation overrides
     p.add_argument("--gate", default=None, choices=["all", "conf", "fuzzy"])
     p.add_argument("--no_calib", action="store_true")
@@ -177,6 +182,16 @@ def detection_metrics(y, pred):
         "macro_f1": f1_score(y, pred, average="macro", zero_division=0),
         "fpr": fp / max(fp + tn, 1), "fnr": fn / max(fn + tp, 1),
     }
+
+
+def ranking_metrics(y, score, prefix=""):
+    """Threshold-free metrics of an attack score (higher = more attack-like): AUROC, AUPRC, FPR at 95% TPR."""
+    s = np.nan_to_num(np.asarray(score, dtype=np.float64), nan=0.0, posinf=1e300, neginf=-1e300)
+    if len(np.unique(y)) < 2:
+        return {}
+    fpr, tpr, _ = roc_curve(y, s)
+    return {f"{prefix}auroc": roc_auc_score(y, s), f"{prefix}auprc": average_precision_score(y, s),
+            f"{prefix}fpr_at_95tpr": float(fpr[np.searchsorted(tpr, 0.95, side="left")])}
 
 
 def fmt_alert(i, pred, sig, act, rule, risk, names):
@@ -248,7 +263,9 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
     if args.max_rounds:
         n_rounds = min(n_rounds, args.max_rounds)
     rounds, samples, alerts = [], [], []
-    tot = dict(n=0, acc=0, wrong=0, wrong_acc=0, correct_acc=0, quar=0, rev=0)
+    tot = dict(n=0, acc=0, wrong=0, wrong_acc=0, correct_acc=0, quar=0, rev=0, promoted=0)
+    requeue = trust and args.requeue > 0
+    q_idx, q_age = np.array([], dtype=np.int64), np.array([], dtype=np.int64)   # held stream rows + times re-scored
 
     for r in range(n_rounds):
         b_idx = stream_idx[r * args.sample_interval:(r + 1) * args.sample_interval]
@@ -330,6 +347,38 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
         tot["wrong_acc"] += int((wrong_label & accept).sum()); tot["correct_acc"] += int((~wrong_label & accept).sum())
         tot["quar"] += rec["n_quarantine"]; tot["rev"] += rec["n_review"]
 
+        # ---- optional: re-score earlier QUARANTINE samples with the current model (--requeue) ----
+        xq = None
+        if requeue:
+            if len(q_idx):
+                xq_all = x_all[torch.as_tensor(q_idx, device=device)]
+                out_q = dec.score(model, xq_all)
+                sig_q = engine.assess(model, dec, out_q, xq_all, drift_info=sig["drift_info"])
+                pred_q = out_q["pred"]
+                if args.novelty_override > 0:
+                    fl = (pred_q == 0) & (sig_q["novelty"] > args.novelty_override)
+                    pred_q = pred_q.copy(); pred_q[fl] = 1
+                    sig_q["conf"] = np.where(pred_q == 1, sig_q["p_cal"], 1.0 - sig_q["p_cal"])
+                act_q = triage(sig_q["conf"], sig_q["D_t"], sig_q["novelty"], sig_q["agree_pct"], sig_q["disagree"],
+                               gate=cfg["gate"], pred=pred_q)["action"]
+                prom = act_q == ACCEPT
+                yq = raw.y_train[q_idx]                                     # evaluation only
+                n_prom, wrong_prom = int(prom.sum()), int((pred_q[prom] != yq[prom]).sum())
+                rec.update(requeue_scored=len(q_idx), requeue_promoted=n_prom,
+                           requeue_promoted_precision=float(1 - wrong_prom / n_prom) if n_prom else np.nan)
+                tot["acc"] += n_prom; tot["promoted"] += n_prom
+                tot["wrong_acc"] += wrong_prom; tot["correct_acc"] += n_prom - wrong_prom
+                if n_prom:
+                    xq = (xq_all[torch.as_tensor(prom, device=device)], pred_q[prom],
+                          sig_q["conf"][prom] if cfg["controlled"] else np.ones(n_prom))
+                keep = (act_q == QUARANTINE) & (q_age + 1 < args.requeue)
+                q_idx, q_age = q_idx[keep], q_age[keep] + 1
+            else:
+                rec.update(requeue_scored=0, requeue_promoted=0, requeue_promoted_precision=np.nan)
+            new_q = action == QUARANTINE
+            q_idx = np.concatenate([q_idx, b_idx[new_q]])
+            q_age = np.concatenate([q_age, np.zeros(int(new_q.sum()), dtype=np.int64)])
+
         # ---- controlled online update: ONLY accepted samples enter D (Eq. 8) ----
         t2 = time.perf_counter()
         acc_t = torch.as_tensor(accept, device=device)
@@ -337,6 +386,12 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
         pool_y_det = torch.cat((pool_y_det, torch.as_tensor(pred[accept], device=device, dtype=torch.long)))
         pool_y_train = torch.cat((pool_y_train, torch.as_tensor(labels[accept], device=device, dtype=torch.long)))
         pool_w = torch.cat((pool_w, torch.as_tensor(w_new[accept], dtype=torch.float64)))
+        if xq is not None:                                          # promoted re-scored samples (--requeue)
+            pq = torch.as_tensor(xq[1], device=device, dtype=torch.long)
+            pool_x = torch.cat((pool_x, xq[0]))
+            pool_y_det = torch.cat((pool_y_det, pq))
+            pool_y_train = torch.cat((pool_y_train, pq))
+            pool_w = torch.cat((pool_w, torch.as_tensor(xq[2], dtype=torch.float64)))
         if use_obs:
             obs_x = torch.cat((obs_x, xb))
             obs_y_det = torch.cat((obs_y_det, torch.as_tensor(pred, device=device, dtype=torch.long)))
@@ -406,11 +461,13 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
                acc_de_test=float(((out_t["llr_de"] > 0) == y_test).mean()),
                frac_encoder_votes=float((out_t["branch"] == 0).mean()))
     res.update(detection_metrics(y_test, pred_t))
+    res.update(ranking_metrics(y_test, out_t["llr"]))                     # detector score log L(att)/L(norm)
     p_raw = np.where(out_t["branch"] == 0, sigmoid(out_t["llr_en"]), sigmoid(out_t["llr_de"]))
     res["ece_raw"], res["brier_raw"] = expected_calibration_error(p_raw, y_test), brier(p_raw, y_test)
     if trust:
         p_cal, _, _ = engine._probs(out_t)
         res["ece_cal"], res["brier_cal"] = expected_calibration_error(p_cal, y_test), brier(p_cal, y_test)
+        res.update(ranking_metrics(y_test, p_cal, prefix="cal_"))
         res["T_en"], res["T_de"] = engine.temp_en.T, engine.temp_de.T
         res["acc_en_holdout"], res["acc_de_holdout"] = engine.log["acc_en_holdout"], engine.log["acc_de_holdout"]
     if raw.family_test is not None:
@@ -423,7 +480,7 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
         stream_accepted_precision=tot["correct_acc"] / max(tot["acc"], 1),
         stream_contamination_rate=tot["wrong_acc"] / max(tot["n"], 1),
         stream_error_capture=1 - (tot["wrong_acc"] / max(tot["wrong"], 1)) if trust else 0.0,
-        stream_quarantined=tot["quar"], stream_reviewed=tot["rev"],
+        stream_quarantined=tot["quar"], stream_reviewed=tot["rev"], stream_promoted=tot["promoted"],
         time_initial_s=t_init, time_total_s=time.perf_counter() - t_start,
         time_per_round_s=float(np.mean([x["t_infer"] + x["t_trust"] + x["t_update"] for x in rounds])) if rounds else 0.0,
         final_pool=len(pool_x),

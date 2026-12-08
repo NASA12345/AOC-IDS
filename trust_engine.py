@@ -147,7 +147,9 @@ class TrustEngine:
         elif self.use_xai:
             self.log.update({"surrogate_r2": self.surrogate.fidelity})
 
-    def assess(self, model, dec, out, xb):
+    def assess(self, model, dec, out, xb, drift_info=None):
+        """Per-sample evidence. Pass `drift_info` (this round's dict) when re-scoring held
+        samples, so the drift monitor is not measured -- and its history not advanced -- twice."""
         n = len(out["pred"])
         pred = out["pred"]
         p, p_en, p_de = self._probs(out)
@@ -162,7 +164,9 @@ class TrustEngine:
         d_m = self.novelty.distance(out["z_en"])
         sig["d_M"], sig["novelty"] = d_m, self.novelty.percentile(d_m)
 
-        if self.use_drift:
+        if drift_info is not None:
+            dinfo = drift_info
+        elif self.use_drift:
             z_frozen = embed(model, self.drift.frozen_x)[0].cpu().numpy().astype(np.float64)
             z_slow = embed(model, self.drift.reservoir_x)[0].cpu().numpy().astype(np.float64)
             z_cur = out["z_en"] if self.drift_mode == "all" else out["z_en"][pred == 0]

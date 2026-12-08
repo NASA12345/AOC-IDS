@@ -14,7 +14,7 @@ from pathlib import Path
 import pandas as pd
 
 COLS = [("acc", "Acc"), ("f1", "F1"), ("macro_f1", "MacroF1"), ("fpr", "FPR"),
-        ("ece_raw", "ECE raw"), ("ece_cal", "ECE cal"),
+        ("auroc", "AUROC"), ("fpr_at_95tpr", "FPR@95TPR"), ("ece_raw", "ECE raw"), ("ece_cal", "ECE cal"),
         ("stream_coverage", "Coverage"), ("stream_accepted_precision", "AccPrec"),
         ("stream_contamination_rate", "Contam"), ("stream_error_capture", "ErrCapture"),
         ("time_total_s", "Time(s)")]
