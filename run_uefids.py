@@ -476,7 +476,9 @@ def main():
         args.sample_interval = min(args.sample_interval, 1500)
         args.surrogate_max_train = min(args.surrogate_max_train, 4000)
 
-    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    # seed0 is part of the stamp so parallel split-seed jobs started in the same second
+    # cannot share (and overwrite) one folder; no underscore, so compare_runs --merge still pools them
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S") + f"-s{args.seed0}"
     name = f"{args.dataset}_{args.preset}{('_' + args.tag) if args.tag else ''}_{stamp}"
     out_dir = Path(args.out) / name
     out_dir.mkdir(parents=True, exist_ok=True)
