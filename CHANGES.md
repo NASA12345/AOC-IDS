@@ -160,6 +160,20 @@ Reading:
 
 With the override, accept-everything ties with the baseline (the override relabels part of the absorbed attacks), and the gap between `fuzzy` and full is larger (−1.42, p = 0.008). The novelty override does **not** help on the official test: full without it has higher F1 (p = 0.046), accuracy and lower FPR. The earlier failure of `full` at 5% (86.49 ± 4.14) was the drift-monitor bug. Reporting rule: both variants are reported at every budget, because the choice between them was made after seeing test results.
 
+### ★ log(1+x) inputs (`--input_tf log1p`), 5 seeds, both arms on the same inputs, triage thresholds NOT retuned
+F1 (mean ± SD); paired t-tests on seeds 5009–5013 against AOC-IDS on the original inputs unless stated.
+
+| Dataset | Labels | AOC-IDS | AOC-IDS + log1p | UEFT-IDS (orig. inputs) | **UEFT-IDS + log1p** | UEFT+log1p vs AOC-IDS | vs AOC-IDS+log1p (same inputs) |
+|---|---|---|---|---|---|---|---|
+| NSL | 20% | 90.76 ± 0.79 | 90.76 ± 0.47 | 90.59 ± 0.66 | **92.45 ± 0.68** | **+1.69 (p = 0.028), acc +1.94 (p = 0.047), 5/5** | +1.69 (p = 0.021), 5/5 |
+| NSL | 10% | 89.32 ± 2.20 | 90.12 ± 0.83 | 90.88 ± 0.40 | **91.66 ± 0.66** | +2.34 (p = 0.051); **acc +2.60 (p = 0.025), macro-F1 +2.66 (p = 0.020)**, 5/5 | **+1.54 (p < 0.001), 5/5** |
+| NSL | 5% | 89.34 ± 2.71 | 90.31 ± 1.02 | 90.71 ± 0.37 | **91.44 ± 0.38** | +2.10 (p = 0.16), 4/5 | +1.13 (p = 0.073), 5/5 |
+| NSL | 2% | 88.87 ± 2.16 | 89.82 ± 2.03 | 90.66 ± 1.25 | **90.72 ± 1.35** | +1.84 (p = 0.10); macro-F1 +2.20 (p = 0.045), 5/5 | +0.90 (p = 0.43), 3/5 |
+| UNSW | 20% | 90.35 ± 0.63 | 88.67 ± 4.19 (FPR 27.8%) | 90.28 ± 0.48 | **91.08 ± 1.16** | +0.73 (p = 0.28), 3/5 | +2.41 (p = 0.23) |
+| UNSW | 5% | 85.99 ± 0.34 | 85.68 ± 3.70 (FPR 38.0%) | 90.00 ± 0.31 | **90.39 ± 1.09** | **+4.40 (p = 0.0016), 5/5** | +4.71 (p = 0.045); FPR −25.7 pts |
+
+Reading: (1) UEFT-IDS + log1p is the best row in every setting. On NSL it improves on UEFT-IDS with original inputs at 20% (+1.87, p = 0.014) and 10% (+0.78, p = 0.008), and is neutral at 2%; on UNSW it is neutral (+0.39 at 5%, +0.80 at 20%, n.s.). (2) log1p alone does not explain the gain: on NSL 20% it leaves AOC-IDS unchanged (90.76 → 90.76). (3) On UNSW, log1p **destabilises AOC-IDS** (mean FPR 27.8% at 20% and 38.0% at 5%; worst seeds F1 81.8 / 81.8), while UEFT-IDS on the same inputs stays stable (contamination < 2%). (4) NSL pooled over the four budgets: UEFT-IDS + log1p beats AOC-IDS on 19/20 paired seeds (sign test p ≈ 4e-5). (5) Caveats: log1p was adopted after reviewing a parallel implementation and a 2-seed UNSW 20% check; NSL was its first independent test. Thresholds were tuned on the original inputs and not retuned. Not run: UNSW 10% / 2% with log1p, and the ablation with log1p. A `--requeue 2` pilot (UNSW 20%, 2 seeds) raised coverage but lowered accepted precision (98.7% → 95.8%) with no F1 gain, so it is not used.
+
 ### Frozen triage thresholds: UNSW-NB15
 Tuned with `analyze_signals.py --search` on seed 5009's **training stream** (log `diag2`), then fixed for every seed and trust preset:
 ```
