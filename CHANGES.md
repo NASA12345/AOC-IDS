@@ -114,32 +114,48 @@ Method = `--preset full` + frozen FLAGS + `--novelty_override 0.96` + fixed drif
 Also: ECE (calibrated) 0.059 / 0.070 / 0.066 vs baseline raw 0.097 / 0.118 / 0.141; pseudo-label contamination 1.1–1.5% vs 15.2–21.2%; accepted precision 97.9–98.6%; coverage 79% / 75% / 68%; D_t ≈ 0.001 (no false drift). No-adaptation control: F1 87.29 ± 2.24 (10%) and 86.03 ± 4.28 (5%); ours is higher on average and far more stable (p = 0.065 / 0.128 at n = 5). Supervised GBM = sklearn HistGradientBoosting on the same labelled seed (`gbm_seed_only.csv`).
 **Honest weaknesses:** (1) FPR is higher than the AOC-IDS baseline at 20% and 5%; ours trades FPR for recall. (2) The test-time half of the novelty override costs some accuracy on UNSW's shifted test set. Accuracy without the test-time step was 89.94 / 89.37 / 89.35 at 20 / 10 / 5%. But that variant was identified by looking at test results, so it may only be reported as an analysis, not as the method. (3) At 20% labels there is no detection gain.
 
-### Ablation at 5% labels (UNSW, 5 seeds, fixed drift monitor, paired t-tests on identical seeds)
+### ★★ FINAL ABLATION at 5% labels (no override, 5 seeds 5009–5013, paired t-tests on identical seeds)
+"No triage" = `full` with `--gate conf --conf_gate 0 --accept_cap 1.0`: every pseudo-label is accepted, the rest of the pipeline is unchanged, and (as in every trust preset) there is no random label flip. `fuzzy` = triage alone (no drift monitor, no XAI agreement, no controlled update). `--no_controlled`, `--no_xai`, `--class_blind` each remove one thing from `full`.
+
+**UNSW-NB15**
+| Variant | F1 | Acc | FPR | Recall | Contamination | vs AOC-IDS (F1) | vs full (F1) |
+|---|---|---|---|---|---|---|---|
+| AOC-IDS baseline (random flip λ = 5%) | 85.99 ± 0.34 | 85.75 | 6.4% | 79.4% | 21.2% | — | — |
+| **No triage** (accept every pseudo-label) | 83.07 ± 1.66 | 83.87 | 1.7% | 72.0% | 21.3% | **−2.92 (p = 0.009), 0/5** | **−6.93 (p = 0.001)** |
+| Triage alone (`fuzzy`) | 89.44 ± 0.81 | 88.64 | 9.9% | 87.5% | 0.77% | +3.45 (p = 0.002), 5/5 | −0.56 (p = 0.075) |
+| Full, class-blind evidence | 89.08 ± 1.23 | 88.67 | 5.8% | 84.2% | 0.64% | +3.09 (p = 0.005), 5/5 | −0.92 (p = 0.13) |
+| Full, no XAI | 89.65 ± 0.65 | 88.41 | 14.7% | 91.0% | 0.84% | +3.66 (p = 0.001), 5/5 | −0.35 (p = 0.10) |
+| Full, no controlled update | 89.71 ± 0.24 | 89.07 | 7.9% | 86.6% | 0.75% | +3.73 (p = 0.0001), 5/5 | −0.28 (p = 0.27) |
+| **Full triage** | **90.00 ± 0.31** | **89.10** | 10.8% | 89.0% | 0.82% | **+4.01 (p = 0.0001), 5/5** | — |
+
+**NSL-KDD**
+| Variant | F1 | Acc | Macro-F1 | FPR | Contamination | vs AOC-IDS (F1) | vs full (F1) |
+|---|---|---|---|---|---|---|---|
+| AOC-IDS baseline (random flip λ = 20%) | 89.34 ± 2.71 | 87.39 | 86.88 | 20.9% | 29.1% | — | — |
+| **No triage** (accept every pseudo-label) | 82.47 ± 7.14 | 81.41 | 80.89 | 17.1% | 16.4% | −6.87 (p = 0.14), 1/5 | −8.23 (p = 0.058) |
+| Triage alone (`fuzzy`) | 90.73 ± 0.36 | 88.78 | 88.26 | 21.3% | 5.2% | +1.39 (p = 0.28) | +0.02 (p = 0.87) |
+| Full, class-blind evidence | 90.25 ± 0.25 | 88.04 | 87.38 | 24.2% | 10.0% | +0.91 (p = 0.50) | **−0.45 (p = 0.034)** |
+| Full, no XAI | 90.72 ± 0.34 | 88.76 | 88.23 | 21.6% | 5.3% | +1.38 (p = 0.28) | +0.02 (p = 0.52) |
+| **Full triage** | **90.71 ± 0.37** | **88.73** | **88.20** | 21.6% | 5.3% | +1.37 (p = 0.29), 4/5 | — |
+(NSL "no controlled update" alone was not run: triage alone already equals full on NSL.)
+
+Reading:
+1. **The triage gate is essential.** Accepting every pseudo-label without AOC-IDS's random flip is *worse than the baseline* on both datasets (UNSW −2.92 F1, 0/5 seeds; NSL −6.87, very unstable with R2L recall 50% ± 45). Adding the triage on top of the same pipeline gives +6.9 (UNSW, p = 0.001) and +8.2 (NSL) F1. On UNSW the collapse is silent absorption: FPR drops to 1.7% and recall to 72% as mislabelled attacks are learned as normal. So the triage is a principled replacement for the random flip, which is what keeps AOC-IDS from collapsing.
+2. **Class-aware evidence matters.** Class-blind is significantly worse than full on NSL (−0.45, p = 0.034, twice the contamination, FPR 24.2% vs 21.6%) and worse and 4× less stable on UNSW (SD 1.23 vs 0.31; two seeds at 87.5–88.1).
+3. **Drift monitor, XAI agreement and controlled update are secondary for accuracy.** On UNSW each removal lowers mean F1 slightly (0.28–0.92, none significant on its own); pooled, full beats the ablated variant in 17/20 paired seed comparisons (sign test p = 0.003; the comparisons share the full-method seeds, so they are not independent). Removing XAI raises UNSW FPR from 10.8% to 14.7%. On NSL they change nothing (Δ ≈ +0.02). In the paper they should be presented for what they demonstrably give: calibrated confidence (ECE), per-alert explanations, a drift alarm that stays quiet on the iid stream (D_t ≈ 0.001), and a small, consistent stability gain on UNSW — not as accuracy sources.
+4. Every triage variant cuts seed variance strongly versus the baseline on NSL (SD 0.25–0.37 vs 2.71).
+5. Run times are not compared across these rows: they came from different Kaggle sessions with different parallel load.
+6. Bookkeeping: seed 5013 of the UNSW no-controlled-update run was recovered from its log (two split-seed jobs had written to one folder; fixed, run folders now carry `-s<seed0>`).
+
+### (Earlier) ablation at 5% labels **with** novelty override (UNSW)
 | Variant | F1 | Acc | FPR | Recall | vs AOC-IDS baseline (F1) |
 |---|---|---|---|---|---|
-| AOC-IDS baseline | 85.99 ± 0.34 | 85.75 | 6.4% | 79.4% | — |
-| Override, **no triage** (accept everything) | 86.26 ± 0.42 | 85.52 | 10.9% | 82.6% | +0.3 (p = 0.44) |
-| Triage alone + override (`fuzzy`: no drift, no XAI, no controlled update) | 88.08 ± 0.82 | 86.77 | 15.7% | 88.8% | +2.1 (p = 0.002) |
-| Triage + override, **class-blind** evidence | 88.30 ± 2.81 | 86.43 | 19.5% | 91.3% | +2.3 (p = 0.13), unstable |
+| Override, no triage (accept everything) | 86.26 ± 0.42 | 85.52 | 10.9% | 82.6% | +0.3 (p = 0.44) |
+| Triage alone + override (`fuzzy`) | 88.08 ± 0.82 | 86.77 | 15.7% | 88.8% | +2.1 (p = 0.002) |
+| Triage + override, class-blind | 88.30 ± 2.81 | 86.43 | 19.5% | 91.3% | +2.3 (p = 0.13), unstable |
 | Full triage + override | 89.50 ± 0.48 | 88.29 | 14.5% | 90.6% | +3.5 (p = 0.0001) |
-| Full triage, no override, **no controlled update only** (`--no_controlled`) | 89.71 ± 0.24 | 89.07 | 7.9% | – | +3.73 (p = 0.0001), 5/5; vs full −0.28 (p = 0.27) |
-| **Full triage, no override** | **90.00 ± 0.31** | **89.10** | **10.8%** | 89.0% | **+4.0 (p = 0.0001)**; acc +3.35 (p = 0.001) |
 
-Reading: (1) **the triage is the source of the gain**: the same pipeline without triage ties with the baseline. (2) **The controlled update on its own adds nothing significant** (−0.28 F1 when removed, p = 0.27; accuracy unchanged; FPR 7.9% vs 10.8%, contamination 0.75% vs 0.82%). So the +1.4 F1 gap between `fuzzy`+override and full+override (p = 0.008) comes from the drift monitor and/or XAI agreement, which `fuzzy` also removes; the UNSW no-XAI run splits these. Seed 5013 of the controlled-update run was recovered from its log because two split-seed jobs wrote to one folder (fixed: the run folder now carries `-s<seed0>`). (3) Class-aware evidence mainly stabilises results (SD 0.48 vs 2.81, FPR 14.5% vs 19.5%). (4) The novelty override does **not** help on the official test: removing it gives higher F1 (p = 0.046), higher accuracy and lower FPR. (5) The earlier failure of `full` at 5% (86.49 ± 4.14) was caused by the drift-monitor bug: with the fix, the same configuration reaches 90.00 ± 0.31.
-Reporting rule: both "full triage" and "full triage + override" must be reported at every budget, so that choosing a variant after seeing these test numbers stays transparent. Still missing: no-override runs at 20% and 10% with the fixed drift monitor.
-
-Note on naming: the `fuzzy` preset turns off **three** modules at once (drift monitor, XAI agreement and controlled update), not only the controlled update. Its row is "class-aware triage alone". `--no_xai` on `full` removes only the XAI agreement.
-
-### Ablation at 5% labels (NSL-KDD, 5 seeds, no override, paired t-tests on seeds 5009–5013)
-| Variant | F1 | Acc | Macro-F1 | FPR | Coverage | Contamination | vs baseline (F1) | vs full (F1) |
-|---|---|---|---|---|---|---|---|---|
-| AOC-IDS baseline | 89.34 ± 2.71 | 87.39 | 86.88 | 20.9% | 100% | 29.1% | — | — |
-| Triage alone (`fuzzy`: no drift, no XAI, no controlled update) | 90.73 ± 0.36 | 88.78 | 88.26 | 21.3% | 52.6% | 5.2% | +1.39 (p = 0.28) | +0.02 (p = 0.87) |
-| Full, **class-blind** evidence | 90.25 ± 0.25 | 88.04 | 87.38 | 24.2% | 57.7% | 10.0% | +0.91 (p = 0.50) | **−0.45 (p = 0.034)** |
-| Full, **no XAI** | 90.72 ± 0.34 | 88.76 | 88.23 | 21.6% | 52.8% | 5.3% | +1.38 (p = 0.28) | +0.02 (p = 0.52) |
-| **Full triage** | **90.71 ± 0.37** | **88.73** | **88.20** | 21.6% | 52.8% | 5.3% | +1.37 (p = 0.29), 4/5 seeds up | — |
-
-Reading: (1) on NSL the whole gain comes from the **class-aware fuzzy triage gate**. Drift monitor, XAI agreement and controlled update add nothing measurable to F1 (Δ ≈ +0.02, n.s.). (2) **Class-aware evidence matters**: the class-blind version is significantly worse than full (−0.45 F1, p = 0.034), with higher FPR (24.2% vs 21.6%) and twice the contamination (10.0% vs 5.3%). (3) XAI agreement changes very few decisions (seed 5009: 13 more accepts and 10 fewer Q1 quarantines over the whole stream), consistent with the UNSW finding that A_XAI is redundant with label-aware novelty. Its role in the paper is **explanation and analyst trust**, not detection accuracy. (4) Every trust variant cuts seed variance about 7× versus the baseline (SD 0.25–0.37 vs 2.71). (5) Contrast with UNSW, where removing drift, XAI and the controlled update together cost 1.4 F1: the controlled update helps on UNSW but not on NSL. (6) Run times are not compared here: the full and baseline runs came from a different Kaggle session with heavier parallel load.
+With the override, accept-everything ties with the baseline (the override relabels part of the absorbed attacks), and the gap between `fuzzy` and full is larger (−1.42, p = 0.008). The novelty override does **not** help on the official test: full without it has higher F1 (p = 0.046), accuracy and lower FPR. The earlier failure of `full` at 5% (86.49 ± 4.14) was the drift-monitor bug. Reporting rule: both variants are reported at every budget, because the choice between them was made after seeing test results.
 
 ### Frozen triage thresholds: UNSW-NB15
 Tuned with `analyze_signals.py --search` on seed 5009's **training stream** (log `diag2`), then fixed for every seed and trust preset:
