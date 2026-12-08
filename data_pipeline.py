@@ -11,6 +11,11 @@ What changes versus the released repo (utils.SplitData):
         train  -> fit on the full training CSV, apply to test   (default)
         seed   -> fit on the initial labelled seed only (strictest, as
                   written in the mid-sem report, Eq. 1); values are clipped.
+  * Optional label-free input transform before scaling (`--input_tf log1p`):
+    log(1 + x) per cell. Both CSVs hold raw heavy-tailed counts (UNSW max ~6e9,
+    NSL ~1.4e9), so plain MinMax squashes most flows to ~0 on those columns.
+    Element-wise, so it uses no statistics of any split; default `none` keeps
+    the original inputs. Apply it to EVERY arm being compared.
   * Feature names are preserved for XAI attribution.
   * Paper hyper-parameters (Sec. IV-A-3) are the defaults per dataset.
 """
@@ -81,6 +86,20 @@ def load_raw(dataset: str, root: Path) -> RawData:
         feature_names=list(x_tr.columns),
         family_test=fam,
     )
+
+
+INPUT_TRANSFORMS = ("none", "log1p")
+
+
+def apply_input_transform(raw: RawData, kind: str = "none") -> RawData:
+    """Element-wise, label-free transform of the raw features (train and test alike)."""
+    if kind not in INPUT_TRANSFORMS:
+        raise ValueError(f"input_tf must be one of {INPUT_TRANSFORMS}")
+    if kind == "log1p":
+        # sign-preserving form; identical to log1p(x) for the (all non-negative) provided CSVs
+        f = lambda x: np.sign(x) * np.log1p(np.abs(x))  # noqa: E731
+        raw.x_train, raw.x_test = f(raw.x_train), f(raw.x_test)
+    return raw
 
 
 class Normalizer:

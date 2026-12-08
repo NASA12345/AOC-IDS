@@ -150,6 +150,10 @@ epochs, flip 5%, interval 2784.
 | No controlled update | `--no_controlled` |
 | With novelty override (reported variant) | `--novelty_override 0.96` (UNSW-NB15) |
 
+**Input transform (experimental).** `--input_tf log1p` applies log(1 + x) to every raw feature before scaling. Both
+CSVs hold heavy-tailed raw counts, which plain MinMax squashes to about 0. The transform is element-wise and label-free.
+Always use the same value for the baseline and the method; the reported tables use the default (`none`).
+
 **Splitting seeds across jobs or GPUs.** Use `--seed0` and `--seeds`, then pool the jobs with `--merge`. Jobs with
 the same dataset, preset and tag are merged into one row.
 

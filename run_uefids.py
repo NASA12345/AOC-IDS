@@ -35,7 +35,7 @@ from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, precisio
 from sklearn.model_selection import train_test_split
 from torch.utils.data import DataLoader, TensorDataset, WeightedRandomSampler
 
-from data_pipeline import PAPER_DEFAULTS, load_raw, prepare_features
+from data_pipeline import INPUT_TRANSFORMS, PAPER_DEFAULTS, apply_input_transform, load_raw, prepare_features
 from model_core import AE, GaussianDecision, build_criterion, normal_prototypes
 from trust_engine import TrustEngine
 from trust_layer import (ACCEPT, ACTION_NAMES, QUARANTINE, REVIEW, RULE_TEXT, FuzzyConfig,
@@ -71,6 +71,9 @@ def parse_args():
     # reproduction / preprocessing switches
     p.add_argument("--norm_fit", default="train", choices=["legacy", "train", "seed"])
     p.add_argument("--scaler", default="minmax", choices=["minmax", "zscore"])
+    p.add_argument("--input_tf", default="none", choices=list(INPUT_TRANSFORMS),
+                   help="label-free per-cell transform before scaling; log1p = log(1+x). "
+                        "Use the same value for every arm you compare")
     p.add_argument("--crc_variant", default="paper", choices=["paper", "repo"])
     p.add_argument("--logspace_decision", action="store_true")
     # trust layer
@@ -442,7 +445,7 @@ def main():
     cfg = resolve_config(args)
     device = torch.device(f"cuda:{args.cuda}" if torch.cuda.is_available() else "cpu")
     root = Path(__file__).resolve().parent
-    raw = load_raw(args.dataset, root)
+    raw = apply_input_transform(load_raw(args.dataset, root), args.input_tf)
 
     if args.quick:
         rng = np.random.default_rng(0)
@@ -470,7 +473,8 @@ def main():
     (out_dir / "config.json").write_text(json.dumps(config, indent=2, default=str))
     print(json.dumps({"preset": args.preset, "modules": cfg, "dataset": args.dataset,
                       "epochs": args.epochs, "epoch_1": args.epoch_1, "interval": args.sample_interval,
-                      "flip": args.flip_percent, "norm_fit": args.norm_fit, "crc": args.crc_variant}, indent=1))
+                      "flip": args.flip_percent, "norm_fit": args.norm_fit, "crc": args.crc_variant,
+                      "input_tf": args.input_tf}, indent=1))
 
     xtr_full = xte_full = None
     if args.norm_fit != "seed":
