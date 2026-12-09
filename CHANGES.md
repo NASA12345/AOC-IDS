@@ -161,6 +161,16 @@ Reading:
 
 With the override, accept-everything ties with the baseline (the override relabels part of the absorbed attacks), and the gap between `fuzzy` and full is larger (−1.42, p = 0.008). The novelty override does **not** help on the official test: full without it has higher F1 (p = 0.046), accuracy and lower FPR. The earlier failure of `full` at 5% (86.49 ± 4.14) was the drift-monitor bug. Reporting rule: both variants are reported at every budget, because the choice between them was made after seeing test results.
 
+### ★ Robustness to new attack families (NSL-KDD, `--shift family`)
+**Setup.** To test whether UEFT-IDS can be fooled into learning a previously unseen attack as normal traffic, one attack family is held out of the labelled seed and out of the first half of the stream, and enters from the middle of the stream onward. NSL-KDD is used because it is the only one of the two datasets whose training data carries attack-family labels (`labels5`). Two families are evaluated: Probe (scanning, easy to separate) and R2L (remote-to-local, close to normal traffic). 20% labels, log(1+x) inputs, NSL thresholds as in the log1p main table, 5 seeds (5009–5013), paired against AOC-IDS on identical streams.
+
+| New family | AOC-IDS F1 | UEFT-IDS F1 | Gain | New-family samples learned as normal (AOC-IDS → UEFT-IDS) | UEFT-IDS: quarantined / sent to review | Test detection of the family (AOC-IDS / UEFT-IDS) |
+|---|---|---|---|---|---|---|
+| Probe | 91.05 ± 0.40 | **92.78 ± 0.36** | **+1.73 F1 (p = 0.002), acc +2.14 (p = 0.003), 5/5 seeds** | 20.1% → **0%** | 3.4% / 0.2% | 100% / 100% |
+| R2L | 90.88 ± 0.73 | **92.74 ± 0.40** | **+1.86 F1 (p = 0.005), acc +2.23 (p = 0.008), 5/5 seeds** | 30.5% → **0%** | 66.7% / 23.0% | 94.9% / 94.4% |
+
+**Reading.** AOC-IDS silently trains on 20–30% of the new family as normal: part through its random label flip, part (for R2L) through confident mistakes. UEFT-IDS never does: Probe, which is clearly anomalous, is accepted with the correct attack label; R2L, which resembles normal traffic, is mostly withheld from training (quarantined) or routed to the analyst review queue. Overall detection improves by +1.7 to +1.9 F1 on all seeds, while test detection of the new family itself stays at the same level. Further shift scenarios, such as temporal drift and new benign services, are left for future work.
+
 ### ★★★ FINAL log1p RESULTS (all budgets, both datasets, 5 seeds; NSL thresholds re-tuned on seed 101; paired t-tests on seeds 5009–5013)
 NSL threshold change, decided on the seed-101 training stream before any test run: `--novelty_low_attack 0.9 0.99` (was 0.5 0.8); accepted precision 91.6% → 95.7%, error capture 63% → 82% at coverage 49% → 47%. UNSW search offered only coverage at the cost of precision (99.5% → 95.1%), so UNSW thresholds are unchanged. Rule fixed in advance: the re-tuned results are reported whatever they show.
 
