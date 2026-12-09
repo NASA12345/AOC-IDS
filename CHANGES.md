@@ -160,6 +160,37 @@ Reading:
 
 With the override, accept-everything ties with the baseline (the override relabels part of the absorbed attacks), and the gap between `fuzzy` and full is larger (−1.42, p = 0.008). The novelty override does **not** help on the official test: full without it has higher F1 (p = 0.046), accuracy and lower FPR. The earlier failure of `full` at 5% (86.49 ± 4.14) was the drift-monitor bug. Reporting rule: both variants are reported at every budget, because the choice between them was made after seeing test results.
 
+### ★★★ FINAL log1p RESULTS (all budgets, both datasets, 5 seeds; NSL thresholds re-tuned on seed 101; paired t-tests on seeds 5009–5013)
+NSL threshold change, decided on the seed-101 training stream before any test run: `--novelty_low_attack 0.9 0.99` (was 0.5 0.8); accepted precision 91.6% → 95.7%, error capture 63% → 82% at coverage 49% → 47%. UNSW search offered only coverage at the cost of precision (99.5% → 95.1%), so UNSW thresholds are unchanged. Rule fixed in advance: the re-tuned results are reported whatever they show.
+
+**Main table (F1, mean ± SD)**
+| Dataset | Labels | AOC-IDS | AOC-IDS + log1p | **UEFT-IDS + log1p** | vs AOC-IDS (F1) | vs AOC-IDS (acc) | vs AOC-IDS + log1p | UEFT orig. inputs |
+|---|---|---|---|---|---|---|---|---|
+| UNSW | 20% | 90.35 ± 0.63 | 88.67 ± 4.19 (FPR 27.7%) | **91.08 ± 1.16** | +0.73 (p = 0.28, 3/5) | +0.60 (p = 0.22) | +2.41 (p = 0.23) | 90.28 |
+| UNSW | 10% | 88.95 ± 0.61 | 87.52 ± 6.26 | **91.37 ± 0.65** | **+2.42 (p = 0.007, 5/5)** | **+2.74 (p = 0.006)** | +3.85 (p = 0.28, 4/5) | 89.53 |
+| UNSW | 5% | 85.99 ± 0.34 | 85.68 ± 3.70 (FPR 38.0%) | **90.39 ± 1.09** | **+4.40 (p = 0.002, 5/5)** | **+3.67 (p = 0.003)** | **+4.71 (p = 0.045)** | 90.00 |
+| UNSW | 2% | 78.69 ± 3.02 | 79.18 ± 4.12 | **88.17 ± 3.12** | **+9.49 (p = 0.004, 5/5)** | **+9.18 (p = 0.003)** | **+8.99 (p = 0.034, 4/5)** | 88.95 |
+| NSL | 20% | 90.76 ± 0.79 | 90.76 ± 0.50 | **92.62 ± 0.61** | **+1.86 (p = 0.022, 5/5)** | **+2.26 (p = 0.032)** | **+1.86 (p = 0.004, 5/5)** | 90.59 |
+| NSL | 10% | 89.32 ± 2.20 | 90.12 ± 0.83 | **91.80 ± 1.57** | **+2.48 (p = 0.023, 5/5)** | **+3.12 (p = 0.011)** | **+1.68 (p = 0.011, 5/5)** | 90.88 |
+| NSL | 5% | 89.34 ± 2.71 | 90.31 ± 1.02 | **91.90 ± 0.27** | +2.56 (p = 0.085, 5/5) | **+2.92 (p = 0.049)** | **+1.59 (p = 0.015, 5/5)** | 90.71 |
+| NSL | 2% | 88.87 ± 2.16 | 89.82 ± 2.03 | 89.13 ± 1.63 | +0.26 (p = 0.86, 3/5) | +0.54 | −0.69 (p = 0.58) | 90.66 |
+
+UNSW 2% seed 5009 of UEFT + log1p first crashed (CUDA OOM, 5 jobs on one GPU) and was rerun alone (F1 89.64). Pooled vs AOC-IDS over all budgets: UNSW 18/20 seeds up (sign p = 4e-4), NSL 18/20 (p = 4e-4). Effect of log1p on UEFT-IDS itself (vs original inputs): +0.80 / +1.84 (p = 0.004) / +0.39 / −0.77 on UNSW 20/10/5/2%; +2.03 (p = 0.007) / +0.92 / +1.20 (p = 0.001) / −1.53 on NSL. So log1p helps at 20–5% and **hurts at 2%** on both datasets. The NSL re-tuned threshold changed little (new − old: +0.17 / +0.14 / +0.46 / −1.59 at 20/10/5/2%, none significant).
+
+**Ablation at 5% labels, log1p inputs (F1)**
+| Variant | UNSW | vs full | NSL | vs full |
+|---|---|---|---|---|
+| AOC-IDS + log1p | 85.68 ± 3.70 | −4.71 (p = 0.045) | 90.31 ± 1.02 | −1.59 (p = 0.015, 0/5) |
+| No triage (accept all, no flip) | 85.04 ± **9.57** | −5.35 (1/5) | 83.42 ± **8.90** | −8.48 (0/5) |
+| Confidence gate only (`calib`, conf ≥ 0.95) | 88.41 ± 3.52 | −1.98 (2/5) | 87.48 ± 3.45 | **−4.43 (p = 0.043)** |
+| **Class-blind** evidence | 82.52 ± **7.25** | −7.87 (p = 0.078, **0/5**) | 90.70 ± 0.72 | **−1.21 (p = 0.029, 0/5)** |
+| Triage only (`fuzzy`) | 90.26 ± 0.88 | −0.13 | 92.01 ± 0.53 | +0.10 |
+| No XAI | 90.04 ± 0.88 | −0.35 | 91.96 ± 0.27 | +0.06 |
+| No controlled update | 89.95 ± 0.90 | −0.44 | 91.96 ± 0.49 | +0.06 |
+| **Full** | **90.39 ± 1.09** | — | **91.90 ± 0.27** | — |
+
+Confidence gate admits almost no benign traffic (true normals accepted: UNSW 4.0%, NSL 2.3%; full: 50.0% / 15.7%), which makes its updates one-sided and unstable. Reading: (1) the class-aware triage gate is the essential component: without it, or with class-blind evidence, the online learner becomes unstable (SD 7–10) on log1p inputs; (2) a standard confidence gate is not a substitute; (3) drift monitor, XAI agreement and controlled update do not change F1 measurably (as with original inputs); their role is monitoring, explanation and calibration. Note: the UNSW full row came from an earlier session; its FPR (12.3%) is lower than the overnight ablation rows (~17.8%), so FPR differences across sessions should not be over-read.
+
 ### ★ log(1+x) inputs (`--input_tf log1p`), 5 seeds, both arms on the same inputs, triage thresholds NOT retuned
 F1 (mean ± SD); paired t-tests on seeds 5009–5013 against AOC-IDS on the original inputs unless stated.
 
