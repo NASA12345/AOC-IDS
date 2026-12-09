@@ -1,32 +1,13 @@
 #!/usr/bin/env python
-"""
-distill_check.py -- does a supervised "student" trained on TRUSTED pseudo-labels
-beat the AOC-IDS detector?  CPU only, minutes, no network training.
+"""Analysis: does a supervised student trained on triage-accepted pseudo-labels beat the detector?
 
-Inputs: a stream log written by `run_uefids.py ... --log_samples` (it records, for
-every stream sample, its row index, the network's pseudo-label, the triage action,
-and -- for evaluation only -- the true label).
+Reads a stream log from `run_uefids.py --log_samples` (CPU only):
 
-    python distill_check.py --dataset unsw --samples results/unsw_full_diag3_*/samples_seed5009.csv.gz
-    python distill_check.py --dataset unsw --samples <csv.gz> --override 0.96 --model lgbm
+    python distill_check.py --dataset unsw --samples <samples_seedN.csv.gz>
 
-Variants (all evaluated on the official TEST csv):
-  A  seed only            : labelled seed (true labels), no stream
-  B  seed + all stream    : every stream sample with the network's pseudo-label
-                            (= unconditional self-labelling, like the baseline)
-  C  seed + ACCEPTED      : only triage-accepted stream samples          (ours)
-  C+ seed + ACCEPTED, override-corrected labels                          (ours)
-  E  seed + all stream, override-corrected labels
-  O  oracle               : every training row with its TRUE label (upper bound)
-True stream labels are used only to report label precision and for the oracle row.
-
-Two evaluations are printed:
-  OFFICIAL : train on seed + whole stream, score on the official test CSV
-             (UNSW's official test set is distribution-shifted; there even the
-             TRUE-label oracle scores below noisy labels, so it cannot measure
-             the value of label quality)
-  IN-DIST  : train on seed + FIRST half of the stream, score on the SECOND half
-             (true labels), i.e. unseen data from the training distribution
+Students: A seed only, B seed + all pseudo-labels, C seed + accepted pseudo-labels (C+/E: override-
+corrected), O oracle with true labels. Scored on the official test file and in-distribution (second half
+of the stream). True stream labels are used only for evaluation and the oracle.
 """
 import argparse
 import glob

@@ -1,22 +1,14 @@
 #!/usr/bin/env python
-"""
-run_uefids.py -- AOC-IDS baseline reproduction + UEFT-IDS trust layer (present scope).
+"""UEFT-IDS runner: the AOC-IDS baseline and the trust-gated variants, over several seeds.
 
-Presets (ablation ladder from the mid-sem PPT/report):
-  baseline   AOC-IDS as published: every pseudo-label admitted, random flip lambda
-  calib      + temperature-scaled confidence gate (accept if p_cal >= 0.95)
-  fuzzy      + score engine + fuzzy triage (no drift, no XAI), quarantine
-  fuzzy_xai  + SHAP-surrogate / IG explanation agreement in the triage
-  full       + latent drift monitor + controlled update
-             (confidence-weighted, class-balanced, rate-capped, trusted replay)
+Presets:
+  baseline   AOC-IDS as published (every pseudo-label used, random label flip)
+  calib      calibrated-confidence gate (accept if confidence >= 0.95)
+  fuzzy      class-aware fuzzy triage
+  fuzzy_xai  fuzzy triage + explanation agreement
+  full       fuzzy_xai + drift monitor + controlled update
 
-Examples (Kaggle: prefix with !):
-  python run_uefids.py --dataset nsl --preset baseline --norm_fit legacy --crc_variant repo   # repo-exact repro
-  python run_uefids.py --dataset nsl --preset baseline
-  python run_uefids.py --dataset nsl --preset full
-  python run_uefids.py --dataset unsw --preset full
-  python run_uefids.py --dataset nsl --preset full --quick        # 2-minute smoke test
-  python compare_runs.py results/*/summary.json
+See README.md for the reproduction commands.
 """
 from __future__ import annotations
 
@@ -101,7 +93,7 @@ def parse_args():
     p.add_argument("--accept_cap", type=float, default=0.8, help="rate cap (controlled update only)")
     p.add_argument("--r_max", type=float, default=0.5)
     p.add_argument("--conf_gate", type=float, default=0.95)
-    # fuzzy membership breakpoints (tune with analyze_signals.py on the TRAINING stream, never on test)
+    # fuzzy membership breakpoints (tuned with analyze_signals.py on the training stream)
     p.add_argument("--conf_high", type=float, nargs=2, default=[0.85, 0.97])
     p.add_argument("--conf_low", type=float, nargs=2, default=[0.60, 0.80])
     p.add_argument("--novelty_high", type=float, nargs=2, default=[0.90, 0.99])
@@ -214,13 +206,10 @@ def fmt_alert(i, pred, sig, act, rule, risk, names):
 
 
 def make_shifted_stream(raw, args, seed, seed_idx, stream_idx):
-    """--shift: remove a group from the labelled seed and from the first `shift_at` of the stream.
+    """Hold a group out of the labelled seed and the first `shift_at` of the stream, then let it enter.
 
-    family : rows of one NSL attack family (raw.family_train == group)
-    benign : NORMAL rows whose one-hot column `group` is set (one service / protocol)
-    Group rows from the seed are moved to the stream (the seed never contains the group). Non-group stream rows
-    keep their random order; group rows are shuffled into the part after the injection point. Uses its own RNG,
-    so runs without --shift are unaffected.
+    family: one NSL attack family. benign: normal rows with the one-hot column `group` set.
+    Uses its own RNG, so runs without --shift are unaffected.
     """
     if args.shift == "family":
         if raw.family_train is None:
@@ -348,7 +337,7 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
                 flip = (pred == 0) & (sig["novelty"] > args.novelty_override)
                 pred = pred.copy(); pred[flip] = 1
                 out["pred"] = pred
-                sig["conf"] = np.where(pred == 1, sig["p_cal"], 1.0 - sig["p_cal"])  # confidence in the NEW label
+                sig["conf"] = np.where(pred == 1, sig["p_cal"], 1.0 - sig["p_cal"])
                 rec.update(pred_attack_rate=pred.mean(), stream_acc=(pred == yb).mean(), n_override=int(flip.sum()),
                            override_precision=float((yb[flip] == 1).mean()) if flip.any() else np.nan)
             tri = triage(sig["conf"], sig["D_t"], sig["novelty"], sig["agree_pct"], sig["disagree"], gate=cfg["gate"], pred=pred)
@@ -371,7 +360,7 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
                        ambiguous_conformal=(sig["set_size"] == 2).mean())
         sync(device); t_trust = time.perf_counter() - t1
 
-        # ---- adaptation-safety bookkeeping (true labels used for LOGGING only) ----
+        # bookkeeping: true labels are used for logging only
         wrong_label = labels != yb
         n_acc = int(accept.sum())
         rec.update(
@@ -405,7 +394,7 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
             gtot["absorbed"] += int((ga & (labels == 0)).sum())
             gtot["quar"] += int(((action == QUARANTINE) & gm).sum()); gtot["rev"] += int(((action == REVIEW) & gm).sum())
 
-        # ---- optional: re-score earlier QUARANTINE samples with the current model (--requeue) ----
+        # --requeue: re-score earlier QUARANTINE samples with the current model
         xq = None
         if requeue:
             if len(q_idx):
@@ -437,7 +426,7 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
             q_idx = np.concatenate([q_idx, b_idx[new_q]])
             q_age = np.concatenate([q_age, np.zeros(int(new_q.sum()), dtype=np.int64)])
 
-        # ---- controlled online update: ONLY accepted samples enter D (Eq. 8) ----
+        # controlled update: only accepted samples enter the training pool
         t2 = time.perf_counter()
         acc_t = torch.as_tensor(accept, device=device)
         pool_x = torch.cat((pool_x, xb[acc_t]))
@@ -497,7 +486,7 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
                 alerts.append(f"[round {r} | idx {b_idx[i]} | truth {'ATTACK' if yb[i] else 'NORMAL'}] "
                               + fmt_alert(i, pred, sig, action, rule, risk, raw.feature_names))
 
-    # ------------------------- final test (paper protocol) ------------------------- #
+    # final test
     proto_en, proto_de = normal_prototypes(model, x_seed_normal)
     if use_obs:
         dec.fit(model, obs_x, obs_y_det, proto_en, proto_de)
@@ -592,8 +581,7 @@ def main():
         args.sample_interval = min(args.sample_interval, 1500)
         args.surrogate_max_train = min(args.surrogate_max_train, 4000)
 
-    # seed0 is part of the stamp so parallel split-seed jobs started in the same second
-    # cannot share (and overwrite) one folder; no underscore, so compare_runs --merge still pools them
+    # seed0 in the stamp keeps parallel split-seed jobs apart; compare_runs --merge still pools them
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S") + f"-s{args.seed0}"
     name = f"{args.dataset}_{args.preset}{('_' + args.tag) if args.tag else ''}_{stamp}"
     out_dir = Path(args.out) / name

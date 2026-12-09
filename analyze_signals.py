@@ -1,18 +1,11 @@
 #!/usr/bin/env python
-"""
-analyze_signals.py -- which trust signal predicts a WRONG pseudo-label, and
-which triage thresholds give the best precision/coverage trade-off.
+"""Which trust signal predicts a wrong pseudo-label, and which triage thresholds work best.
 
-Uses the per-sample stream log from `run_uefids.py --log_samples`. The stream is
-drawn from the TRAINING CSV, so tuning on it is tuning on training data; the
-test set is never touched.
+Reads the per-sample stream log of `run_uefids.py --log_samples`. The stream comes from the training file,
+so the test set is never used.
 
-    python analyze_signals.py <samples_seed5009.csv.gz>                 # diagnostics
-    python analyze_signals.py <csv.gz> --search --target_precision 0.95 # + offline grid search
-
-The search replays the fuzzy triage on the LOGGED signals for ~2000 threshold
-combinations (about a minute). The signals were produced by a model trained under
-the old policy, so confirm the chosen flags with one real run.
+    python analyze_signals.py <samples_seedN.csv.gz>            # diagnostics
+    python analyze_signals.py <samples_seedN.csv.gz> --search   # threshold search
 """
 import argparse
 import itertools

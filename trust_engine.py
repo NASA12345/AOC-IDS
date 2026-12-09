@@ -1,14 +1,8 @@
-"""
-trust_engine.py -- orchestrates the trust layer around the (unchanged) AOC-IDS core.
+"""Runs the trust layer around the unchanged AOC-IDS core.
 
-Per stream batch it produces, for every sample:
-    S(x) = [s_G, Delta_ED, d_M]                       (score engine)
-    U(x) = [p_cal, H(p), q_conformal, d_M, D_t]       (calibration / uncertainty / drift)
-    A_XAI                                             (SHAP-surrogate vs Integrated Gradients)
-which the fuzzy triage turns into ACCEPT / QUARANTINE / REVIEW.
-
-Ground-truth labels are used ONLY on the held-out calibration split (carved
-from the initial labelled seed), never on stream data.
+For every stream sample it computes calibrated confidence, uncertainty, latent novelty, drift and
+explanation agreement, which the fuzzy triage turns into ACCEPT / QUARANTINE / REVIEW.
+Ground-truth labels are used only on the held-out calibration split, never on stream data.
 """
 from __future__ import annotations
 
@@ -81,10 +75,9 @@ class TrustEngine:
                                       reservoir_cap=args.reservoir_cap, seed=seed)
             self.drift_mode = getattr(args, "drift_mode", "all")
             if self.drift_mode == "all":
-                # frozen reference = the whole held-out split: never trained on and with the
-                # same class mix as the stream, so an iid stream reads as no drift.
+                # frozen reference: the whole held-out split (same class mix as the stream)
                 self.drift.init(x_cal)
-            else:  # legacy: held-out NORMALS vs predicted normals (biased by misclassified attacks)
+            else:  # legacy mode: held-out normals vs predicted normals
                 self.drift.init(cal_normal if len(cal_normal) >= 50 else x_seed_normal)
         self.surrogate = None
         if self.use_xai:
@@ -96,7 +89,6 @@ class TrustEngine:
         self.last_refit = -10**9
         self.log = {}
 
-    # ------------------------------------------------------------------ #
     def _probs(self, out):
         p_en = self.temp_en.prob(out["llr_en"])
         p_de = self.temp_de.prob(out["llr_de"])
@@ -148,8 +140,7 @@ class TrustEngine:
             self.log.update({"surrogate_r2": self.surrogate.fidelity})
 
     def assess(self, model, dec, out, xb, drift_info=None):
-        """Per-sample evidence. Pass `drift_info` (this round's dict) when re-scoring held
-        samples, so the drift monitor is not measured -- and its history not advanced -- twice."""
+        """Per-sample evidence. Pass this round's `drift_info` when re-scoring, so drift is measured once."""
         n = len(out["pred"])
         pred = out["pred"]
         p, p_en, p_de = self._probs(out)

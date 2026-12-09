@@ -1,11 +1,9 @@
 #!/usr/bin/env python
-"""Aggregate several run_uefids.py summaries into one ablation table.
+"""Combine run_uefids.py summaries into one table.
 
-    python compare_runs.py results/*/summary.json
-    python compare_runs.py results/*/summary.json --merge          # combine runs of the same
-                                                                   # dataset/preset/tag (e.g. seeds
-                                                                   # 5009-5011 + 5012-5013)
     python compare_runs.py results/*/summary.json --merge --csv table.csv
+
+--merge pools runs of the same dataset, preset and tag (e.g. seeds split across jobs).
 """
 import argparse
 import json

@@ -1,26 +1,10 @@
-"""
-model_core.py -- the AOC-IDS representation learner and Gaussian decision,
-kept paper-faithful and *instrumented* so the trust layer can read evidence.
+"""AOC-IDS representation learner and two-Gaussian decision, as in the paper.
 
-Unchanged from the paper/repo:
-  * AE architecture (utils.AE): [121,64,32,64,121] / [196,128,64,128,196]
-  * CRC on encoder AND decoder outputs, L_final = L_en + L_de, tau = 0.02
-  * prototype = mean normalised representation of the INITIAL labelled normals
-    (paper Alg. 1 line 5), two-Gaussian MLE (Nelder-Mead) on cosine scores,
-    encoder/decoder vote by |pdf_a - pdf_n|.
-
-Changes:
-  * PaperCRCLoss follows Eq. (2) exactly: positives j != i, averaged over
-    l_n(l_n-1) pairs. The repo version keeps i == j with logit 0 among the
-    positives; selectable with --crc_variant repo.
-  * GaussianDecision is split into fit() / score(), so the fitted Gaussians are
-    reused for stream, calibration and test sets, and score() returns the full
-    evidence (cosine scores, log-likelihood ratios, per-branch votes, latents)
-    instead of collapsing straight to a label.
-  * Optional --logspace_decision: the repo compares float32 exp(log_prob)
-    values; samples far from both Gaussians underflow to 0 vs 0 and are voted
-    NORMAL. Default keeps repo behaviour for comparability; the trust layer
-    always works from float64 log-likelihood ratios.
+Unchanged: autoencoder architecture, CRC loss on encoder and decoder outputs (tau = 0.02), prototypes from
+the initial labelled normals, two-Gaussian MLE on cosine scores, encoder/decoder vote.
+Changes: PaperCRCLoss follows Eq. 2 exactly (j != i; `--crc_variant repo` keeps the released version), and
+GaussianDecision is split into fit() / score() so score() returns the full evidence (cosine scores,
+log-likelihood ratios, per-branch votes, latents).
 """
 from __future__ import annotations
 
@@ -43,8 +27,7 @@ class PaperCRCLoss(nn.Module):
     def __init__(self, temperature: float = 0.02, scale_by_temperature: bool = True):
         super().__init__()
         self.temperature = temperature
-        # scale_by_temperature mirrors the released code (loss * tau); it only
-        # rescales the gradient and is kept so lr=0.001 behaves as published.
+        # loss * tau, as in the released code, so lr = 0.001 behaves as published
         self.scale_by_temperature = scale_by_temperature
 
     def forward(self, features: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
@@ -156,5 +139,5 @@ class GaussianDecision:
         out["branch"] = np.where(use_en, 0, 1)
         out["pred"] = np.where(use_en, out["pred_en"], out["pred_de"]).astype(np.int64)
         out["llr"] = np.where(use_en, out["llr_en"], out["llr_de"])
-        out["s_G"] = -out["llr"]                  # log L(normal)/L(attack), PPT slide 10
+        out["s_G"] = -out["llr"]                  # log L(normal)/L(attack)
         return out

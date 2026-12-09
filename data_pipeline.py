@@ -1,23 +1,11 @@
-"""
-data_pipeline.py -- leakage-safe loading / normalisation for AOC-IDS and UEFT-IDS.
+"""Data loading and leakage-safe scaling for AOC-IDS and UEFT-IDS.
 
-What changes versus the released repo (utils.SplitData):
-  * The released code fits a *separate* MinMaxScaler on the test CSV, i.e. the
-    test set is scaled with its own min/max (test-statistics leakage).
-  * Here the scaler is fit once on an explicit partition and applied to
-    everything else:
-        legacy -> original behaviour (train and test scaled independently),
-                  kept ONLY to reproduce the published numbers.
-        train  -> fit on the full training CSV, apply to test   (default)
-        seed   -> fit on the initial labelled seed only (strictest, as
-                  written in the mid-sem report, Eq. 1); values are clipped.
-  * Optional label-free input transform before scaling (`--input_tf log1p`):
-    log(1 + x) per cell. Both CSVs hold raw heavy-tailed counts (UNSW max ~6e9,
-    NSL ~1.4e9), so plain MinMax squashes most flows to ~0 on those columns.
-    Element-wise, so it uses no statistics of any split; default `none` keeps
-    the original inputs. Apply it to EVERY arm being compared.
-  * Feature names are preserved for XAI attribution.
-  * Paper hyper-parameters (Sec. IV-A-3) are the defaults per dataset.
+The released AOC-IDS code fits a separate MinMaxScaler on the test file. Here the scaler is fitted once:
+  train   on the training file, applied to test (default)
+  seed    on the labelled seed only (values clipped)
+  legacy  the original behaviour, only to reproduce the released code
+Optional `--input_tf log1p` applies log(1 + x) to every raw feature before scaling (element-wise, no
+statistics). Paper hyper-parameters are the per-dataset defaults.
 """
 from __future__ import annotations
 
@@ -28,8 +16,7 @@ from typing import List, Optional
 import numpy as np
 import pandas as pd
 
-# Published settings (AOC-IDS paper, Sec. IV-A-3). The README example for UNSW
-# (800 / 1) differs from the paper; the paper is treated as the reference.
+# AOC-IDS paper settings (Sec. IV-A-3)
 PAPER_DEFAULTS = {
     "nsl": dict(epochs=4, epoch_1=1, flip_percent=0.20, sample_interval=2000),
     "unsw": dict(epochs=300, epoch_1=3, flip_percent=0.05, sample_interval=2784),
@@ -99,7 +86,7 @@ def apply_input_transform(raw: RawData, kind: str = "none") -> RawData:
     if kind not in INPUT_TRANSFORMS:
         raise ValueError(f"input_tf must be one of {INPUT_TRANSFORMS}")
     if kind == "log1p":
-        # sign-preserving form; identical to log1p(x) for the (all non-negative) provided CSVs
+        # sign-preserving; equals log1p(x) for the non-negative provided CSVs
         f = lambda x: np.sign(x) * np.log1p(np.abs(x))  # noqa: E731
         raw.x_train, raw.x_test = f(raw.x_train), f(raw.x_test)
     return raw

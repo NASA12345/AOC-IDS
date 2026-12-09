@@ -10,8 +10,9 @@ novelty, drift, and explanation agreement. A class-aware fuzzy rule base then de
 **ACCEPT** the label, **QUARANTINE** it, or send it to analyst **REVIEW**. Only accepted samples update
 the model.
 
-The AOC-IDS backbone, loss and decision rule are unchanged. The original AOC-IDS code is kept in
-`online_training.py` and `utils.py` for reference.
+The AOC-IDS backbone, loss and decision rule are unchanged. The original AOC-IDS code is included
+unchanged: `utils.py`, whose model and loss the new code imports, and the original training script
+`online_training.py`, kept for reference.
 
 ---
 
@@ -113,7 +114,8 @@ Full tables, per-family recall, the supervised baseline and all design decisions
 | `reference_results/` | Supervised gradient-boosting baseline trained on the labelled seed |
 | `Docs/` | Architecture diagram |
 | `NSL_pre_data/`, `UNSW_pre_data/` | Preprocessed NSL-KDD and UNSW-NB15 (shipped with AOC-IDS) |
-| `online_training.py`, `utils.py` | Original AOC-IDS code, unchanged |
+| `utils.py` | Original AOC-IDS helpers (autoencoder, CRC loss, seeding), unchanged; imported by the new code |
+| `online_training.py` | Original AOC-IDS training script, unchanged; kept for reference |
 | `CHANGES.md` | Detailed log: fixes to the original code, design decisions, all result tables |
 
 ---

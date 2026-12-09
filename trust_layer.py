@@ -1,13 +1,12 @@
-"""
-trust_layer.py -- the NEW present-scope modules of UEFT-IDS (numpy / sklearn only).
+"""Trust-layer modules of UEFT-IDS (numpy / scikit-learn only).
 
-  Calibration & uncertainty ... TemperatureScaler, entropy, ConformalScorer, ECE
-  Score engine (novelty) ...... LatentNovelty  (Mahalanobis d_M, Ledoit-Wolf cov)
-  Latent drift monitor ........ psi(), DriftMonitor (frozen + slow EMA reference)
-  XAI agreement ............... SurrogateExplainer (LightGBM TreeSHAP), explanation_agreement
-  Fuzzy pseudo-label triage ... FuzzyConfig, FuzzyTriage  (Accept / Quarantine / Review)
+  Calibration and uncertainty   TemperatureScaler, entropy, ConformalScorer, ECE
+  Latent novelty                LatentNovelty (Mahalanobis distance, Ledoit-Wolf covariance)
+  Drift monitor                 psi, DriftMonitor
+  Explanation agreement         SurrogateExplainer (LightGBM TreeSHAP), explanation_agreement
+  Fuzzy triage                  FuzzyConfig, FuzzyTriage (ACCEPT / QUARANTINE / REVIEW)
 
-Torch-dependent parts (Integrated Gradients, orchestration) live in trust_engine.py.
+Torch-dependent parts (Integrated Gradients, per-round wiring) are in trust_engine.py.
 """
 from __future__ import annotations
 
@@ -36,19 +35,13 @@ def ecdf(sorted_ref: np.ndarray, x) -> np.ndarray:
     return np.searchsorted(sorted_ref, x, side="right") / len(sorted_ref)
 
 
-# --------------------------------------------------------------------------- #
-# Calibration & uncertainty  (PPT slide 12, report Sec. 5.5)
-# --------------------------------------------------------------------------- #
+# --- Calibration and uncertainty ---
 class TemperatureScaler:
-    """p_cal = sigmoid(g(z) / T) with z = log L(attack) - log L(normal).
+    """p_cal = sigmoid(g(z) / T), z = log L(attack) - log L(normal), T fitted by NLL on a held-out split.
 
-    For two classes this is softmax([log L_n, log L_a] / T). T is one scalar fit
-    by NLL on a held-out labelled split; T > 0 never changes the label.
-
-    compress=True applies g(z) = sign(z) * log(1 + |z|) first. The CRC Gaussians
-    are very narrow, so raw |z| reaches 1e3-1e4; a handful of confidently-wrong
-    held-out samples then force T to be huge and squash every correct prediction
-    to ~0.5 confidence. g() is monotone, so ranking and labels are unchanged."""
+    compress=True uses g(z) = sign(z) * log(1 + |z|): the raw ratio reaches 1e3-1e4, which would force a
+    huge T. g is monotone, so labels and ranking are unchanged.
+    """
 
     def __init__(self, compress: bool = True):
         self.T = 1.0
@@ -101,10 +94,7 @@ def brier(p_attack, y) -> float:
 
 
 class ConformalScorer:
-    """Split-conformal nonconformity s = 1 - p_cal(label) on the held-out split.
-
-    pvalue(p, label) gives the credibility of a pseudo-label (q_conformal in
-    U(x)); set_size(...) == 2 means both labels are plausible at level alpha."""
+    """Split-conformal scores (1 - p_cal(label)) on the held-out split: credibility and prediction-set size."""
 
     def fit(self, p_attack_cal, y_cal):
         p = np.asarray(p_attack_cal, dtype=np.float64)
@@ -123,15 +113,9 @@ class ConformalScorer:
         return (self.pvalue(p_attack, 0) > alpha).astype(int) + (self.pvalue(p_attack, 1) > alpha).astype(int)
 
 
-# --------------------------------------------------------------------------- #
-# Score engine: latent novelty d_M  (PPT slide 10)
-# --------------------------------------------------------------------------- #
+# --- Latent novelty ---
 class LatentNovelty:
-    """d_M(z) = sqrt((z-mu)^T Sigma^-1 (z-mu)) w.r.t. the trusted-normal cloud.
-
-    mu / Sigma come from the initial labelled normals (Ledoit-Wolf shrinkage
-    keeps Sigma invertible). The novelty *percentile* is taken against held-out
-    labelled normals, so 0.99 means "farther than 99% of genuine normals"."""
+    """Mahalanobis distance to the labelled normal latents; percentile against held-out normals."""
 
     def fit(self, z_trusted_normal: np.ndarray, z_holdout_normal: np.ndarray):
         lw = LedoitWolf().fit(z_trusted_normal)
@@ -147,18 +131,13 @@ class LatentNovelty:
         return ecdf(self.ref, d_m)
 
 
-# --------------------------------------------------------------------------- #
-# Latent drift monitor  (PPT slide 11, report Eq. 4)
-# --------------------------------------------------------------------------- #
+# --- Drift monitor ---
 def psi(ref: np.ndarray, cur: np.ndarray, n_bins: int = 10, eps: float = 1e-4,
         bias_correct: bool = True) -> float:
-    """Mean over latent dimensions of PSI = sum_i (c_i - r_i) ln(c_i / r_i),
-    with quantile bins taken from the reference.
+    """Mean PSI over latent dimensions, with quantile bins from the reference.
 
-    bias_correct: PSI of two samples from the SAME distribution is not 0; it is
-    about (B-1)(1/n_ref + 1/n_cur) (chi-square approximation). That expectation is
-    subtracted, and fewer bins are used when the reference is small, so that a
-    tiny held-out split does not read as permanent drift."""
+    bias_correct subtracts the null expectation (B-1)(1/n_ref + 1/n_cur), so an unchanged stream reads ~0.
+    """
     if bias_correct:
         n_bins = int(min(n_bins, max(4, len(ref) // 25)))
     vals = []
@@ -178,17 +157,11 @@ def psi(ref: np.ndarray, cur: np.ndarray, n_bins: int = 10, eps: float = 1e-4,
 
 
 class DriftMonitor:
-    """Per-batch drift D_t against two references:
-         frozen : held-out labelled normals from day 1 (never changes)
-         slow   : reservoir of ACCEPTED-normal inputs; each round only a
-                  fraction `ema_alpha` of it is replaced (exponential decay),
-                  so no single batch can redefine "normal".
-       D_raw = min(PSI_frozen, PSI_slow)  -> a permanent, legitimate shift is
-       eventually absorbed by the slow reference and stops alarming.
-       D_t   = rolling mean of D_raw over `window` batches (sustained drift).
-       Latents are recomputed with the current model every round, because the
-       model itself is fine-tuned online.  Drift never flips a label; it only
-       lowers trust inside the fuzzy triage."""
+    """Per-batch drift D_t = rolling mean of min(PSI vs frozen reference, PSI vs slow reference).
+
+    frozen: the held-out split, fixed. slow: a reservoir of recent traffic, a fraction `ema_alpha` replaced
+    per round. Drift never changes a label; it only lowers trust in the triage.
+    """
 
     def __init__(self, window=3, ema_alpha=0.1, reservoir_cap=5000, n_bins=10,
                  min_samples=50, seed=0):
@@ -233,14 +206,9 @@ class DriftMonitor:
             self.reservoir_x[dst] = x_new[src]
 
 
-# --------------------------------------------------------------------------- #
-# XAI: SHAP via surrogate + agreement with IG  (PPT slide 13)
-# --------------------------------------------------------------------------- #
+# --- Explanation agreement ---
 class SurrogateExplainer:
-    """Lightweight LightGBM surrogate that mimics the frozen AOC-IDS anomaly
-    score F(x) = 1 - cos(enc(x), prototype); TreeSHAP attributions come from
-    LightGBM's native pred_contrib (no `shap` package needed). Falls back to
-    shap.TreeExplainer + sklearn GBR if LightGBM is missing."""
+    """LightGBM surrogate of the anomaly score F(x) = 1 - cos(enc(x), prototype); TreeSHAP via pred_contrib."""
 
     def __init__(self, seed: int = 0, n_estimators: int = 200):
         self.seed, self.n_estimators = seed, n_estimators
@@ -285,11 +253,7 @@ class SurrogateExplainer:
 
 
 def explanation_agreement(r_ig: np.ndarray, r_shap: np.ndarray, eps: float = 1e-12) -> np.ndarray:
-    """A_XAI = 1 - ||r_IG - r_SHAP||_1 / (||r_IG||_1 + ||r_SHAP||_1 + eps).
-
-    Each attribution vector is first L1-normalised: IG (baseline = normal mean)
-    and surrogate SHAP (baseline = E[f]) live on different scales, and without
-    normalisation magnitude alone would drive the score."""
+    """A_XAI = 1 - ||r_IG - r_SHAP||_1 / (||r_IG||_1 + ||r_SHAP||_1), on L1-normalised attributions."""
     a = r_ig / (np.abs(r_ig).sum(axis=1, keepdims=True) + eps)
     b = r_shap / (np.abs(r_shap).sum(axis=1, keepdims=True) + eps)
     num = np.abs(a - b).sum(axis=1)
@@ -302,9 +266,7 @@ def top_features(attr_row: np.ndarray, names, k: int = 3):
     return [names[i] for i in idx]
 
 
-# --------------------------------------------------------------------------- #
-# Fuzzy pseudo-label triage  (PPT slide 14, report Sec. 5.6, Table 2)
-# --------------------------------------------------------------------------- #
+# --- Fuzzy pseudo-label triage ---
 def ramp_up(x, a, b):
     return np.clip((np.asarray(x, dtype=np.float64) - a) / (b - a), 0.0, 1.0)
 
@@ -315,7 +277,7 @@ def ramp_down(x, a, b):
 
 @dataclass
 class FuzzyConfig:
-    # membership breakpoints (manual for now; PSO/GA tuning is future work)
+    # membership breakpoints
     conf_high: tuple = (0.85, 0.97)     # calibrated confidence of the pseudo-label
     conf_low: tuple = (0.60, 0.80)
     drift_high: tuple = (0.10, 0.25)    # PSI: <0.1 stable, >0.25 significant shift
@@ -328,16 +290,11 @@ class FuzzyConfig:
     conf_gate: float = 0.95             # threshold for the calibrated-confidence-only ablation
     accept_cap: float = 1.0             # max fraction of a batch admitted (rate cap)
     accept_needs_agreeing_judges: bool = True
-    # --- class-aware evidence (added after the UNSW signal analysis) ---
-    # d_M measures distance from the NORMAL cloud, so its meaning depends on the
-    # pseudo-label: a "normal" far from the cloud is suspicious, an "attack" that
-    # sits close to it is suspicious. On UNSW: AUROC 0.925 (pred normal, high = bad)
-    # and 0.917 (pred attack, LOW = bad) vs 0.36 when used class-blind.
+    # class-aware evidence: a "normal" far from the normal cloud is suspicious, and so is an "attack" close to it
     class_aware: bool = True
     novelty_low_attack: tuple = (0.90, 0.99)   # attack label suspicious if novelty pct below this ramp
     conf_high_attack: tuple = None             # None -> same as conf_high
-    # A_XAI explains the anomaly score; for a "normal" verdict the score is ~0 and
-    # attributions are noise (AUROC 0.22, inverted), for "attack" it works (0.83).
+    # explanation agreement is informative for attack verdicts only
     agreement_for: str = "attack"              # attack | both
 
 
@@ -393,8 +350,7 @@ class FuzzyTriage:
         drift = np.broadcast_to(np.asarray(drift, dtype=np.float64), (n,))
         mu, aware = self.memberships(conf, drift, novelty, agreement, disagree, pred)
         w_c, w_d, w_q, w_a = c.weights
-        # Auditable risk score. NOTE: the PPT writes w_c*mu_conf; for R to be a
-        # *risk*, the confidence term must be LOW confidence, i.e. 1 - mu_conf_high.
+        # risk score: low confidence, drift, novelty and low agreement all raise it
         risk = (w_c * (1.0 - mu["conf_high"]) + w_d * mu["drift_high"]
                 + w_q * mu["nov_high"] + w_a * (1.0 - mu["agree_high"]))
 
