@@ -119,6 +119,13 @@ def parse_args():
     p.add_argument("--no_judge_rule", action="store_true",
                    help="accept rule does NOT require encoder/decoder agreement (pure PPT rule)")
     p.add_argument("--flip_in_trust", type=float, default=0.0, help="random flip on accepted labels (ablation)")
+    p.add_argument("--shift", default="none", choices=["none", "family", "benign"],
+                   help="shifted-stream evaluation: hold a group out of the labelled seed and the first part of the "
+                        "stream, then let it enter. family = an NSL attack family (--shift_group Probe); "
+                        "benign = normal traffic of one service (--shift_group service_domain_u). none = default stream")
+    p.add_argument("--shift_group", default=None, help="family name (Probe, R2L, ...) or a one-hot column name")
+    p.add_argument("--shift_at", type=float, default=0.5,
+                   help="fraction of the (non-group) stream that passes before the group starts to appear")
     p.add_argument("--requeue", type=int, default=0,
                    help="trust presets: re-score QUARANTINE samples in up to this many later rounds with the "
                         "updated model; a re-scored sample that the triage now ACCEPTs joins the training pool. "
@@ -153,6 +160,8 @@ def resolve_config(args):
     if args.novelty_override > 0 and not cfg["trust"]:
         raise ValueError("--novelty_override needs a trust preset (novelty reference uses the held-out split)")
     cfg["novelty_override"] = args.novelty_override
+    if args.shift != "none" and not args.shift_group:
+        raise ValueError("--shift needs --shift_group")
     if cfg["trust"] and args.calib_frac <= 0:
         raise ValueError("trust presets need --calib_frac > 0 (held-out labelled split)")
     return cfg
@@ -204,11 +213,45 @@ def fmt_alert(i, pred, sig, act, rule, risk, names):
             f"RULE: {RULE_TEXT[rule[i]]} | ADAPTATION: {'ALLOWED' if act[i] == ACCEPT else 'BLOCKED'}")
 
 
+def make_shifted_stream(raw, args, seed, seed_idx, stream_idx):
+    """--shift: remove a group from the labelled seed and from the first `shift_at` of the stream.
+
+    family : rows of one NSL attack family (raw.family_train == group)
+    benign : NORMAL rows whose one-hot column `group` is set (one service / protocol)
+    Group rows from the seed are moved to the stream (the seed never contains the group). Non-group stream rows
+    keep their random order; group rows are shuffled into the part after the injection point. Uses its own RNG,
+    so runs without --shift are unaffected.
+    """
+    if args.shift == "family":
+        if raw.family_train is None:
+            raise ValueError("--shift family needs attack-family labels (NSL only)")
+        grp = raw.family_train == args.shift_group
+    else:
+        if args.shift_group not in raw.feature_names:
+            raise ValueError(f"--shift_group {args.shift_group!r} is not a feature column")
+        grp = (raw.x_train[:, raw.feature_names.index(args.shift_group)] > 0) & (raw.y_train == 0)
+    if not grp.any():
+        raise ValueError(f"group {args.shift_group!r} has no rows")
+    rng = np.random.default_rng(seed + 7_919)
+    moved = seed_idx[grp[seed_idx]]
+    seed_idx = seed_idx[~grp[seed_idx]]
+    rest = stream_idx[~grp[stream_idx]]
+    g_rows = rng.permutation(np.concatenate([stream_idx[grp[stream_idx]], moved]))
+    cut = int(args.shift_at * len(rest))
+    stream_idx = np.concatenate([rest[:cut], rng.permutation(np.concatenate([rest[cut:], g_rows]))])
+    return seed_idx, stream_idx, grp, cut
+
+
 def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
     setup_seed(seed)
     trust = cfg["trust"]
     n_all = len(raw.y_train)
     seed_idx, stream_idx = train_test_split(np.arange(n_all), test_size=args.percent, random_state=seed)
+    grp = None
+    if args.shift != "none":                                   # shifted stream: default path is untouched
+        seed_idx, stream_idx, grp, inject_pos = make_shifted_stream(raw, args, seed, seed_idx, stream_idx)
+        print(f"[seed {seed}] shift={args.shift} group={args.shift_group}: {int(grp.sum())} rows held out of the seed; "
+              f"they enter the stream from position {inject_pos} (round {inject_pos // args.sample_interval})")
     cal_idx = np.array([], dtype=np.int64)
     if trust:
         seed_idx, cal_idx = train_test_split(seed_idx, test_size=args.calib_frac, random_state=seed,
@@ -264,6 +307,7 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
         n_rounds = min(n_rounds, args.max_rounds)
     rounds, samples, alerts = [], [], []
     tot = dict(n=0, acc=0, wrong=0, wrong_acc=0, correct_acc=0, quar=0, rev=0, promoted=0)
+    gtot = dict(n=0, flagged=0, accepted=0, absorbed=0, quar=0, rev=0)    # --shift: the held-out group
     requeue = trust and args.requeue > 0
     q_idx, q_age = np.array([], dtype=np.int64), np.array([], dtype=np.int64)   # held stream rows + times re-scored
 
@@ -346,6 +390,20 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
         tot["wrong"] += int((pred != yb).sum())
         tot["wrong_acc"] += int((wrong_label & accept).sum()); tot["correct_acc"] += int((~wrong_label & accept).sum())
         tot["quar"] += rec["n_quarantine"]; tot["rev"] += rec["n_review"]
+        if grp is not None:                                       # evaluation-only view of the held-out group
+            gm = grp[b_idx]
+            ng = int(gm.sum())
+            ga = accept & gm
+            rec.update(grp_n=ng,
+                       grp_flagged=float((pred[gm] == 1).mean()) if ng else np.nan,   # family: recall; benign: FPR
+                       grp_accepted=float(ga.sum() / ng) if ng else np.nan,
+                       grp_absorbed_as_normal=float((ga & (labels == 0)).sum() / ng) if ng else np.nan,
+                       grp_quarantined=float(((action == QUARANTINE) & gm).sum() / ng) if ng else np.nan,
+                       grp_reviewed=float(((action == REVIEW) & gm).sum() / ng) if ng else np.nan,
+                       nongrp_stream_acc=float((pred[~gm] == yb[~gm]).mean()) if (~gm).any() else np.nan)
+            gtot["n"] += ng; gtot["flagged"] += int((pred[gm] == 1).sum()); gtot["accepted"] += int(ga.sum())
+            gtot["absorbed"] += int((ga & (labels == 0)).sum())
+            gtot["quar"] += int(((action == QUARANTINE) & gm).sum()); gtot["rev"] += int(((action == REVIEW) & gm).sum())
 
         # ---- optional: re-score earlier QUARANTINE samples with the current model (--requeue) ----
         xq = None
@@ -475,6 +533,20 @@ def run_seed(seed, args, cfg, raw, xtr_full, xte_full, device, out_dir):
             m = raw.family_test == fam
             key = "specificity_normal" if fam == "normal" else f"recall_{fam}"
             res[key] = float((pred_t[m] == (0 if fam == "normal" else 1)).mean())
+    if grp is not None:
+        if args.shift == "family":
+            tm = raw.family_test == args.shift_group if raw.family_test is not None else np.zeros(len(y_test), bool)
+        else:
+            col = raw.feature_names.index(args.shift_group)
+            tm = (raw.x_test[:, col] > 0) & (y_test == 0)
+        res.update(test_grp_n=int(tm.sum()),
+                   test_grp_flagged=float((pred_t[tm] == 1).mean()) if tm.any() else np.nan,
+                   stream_grp_n=gtot["n"],
+                   stream_grp_flagged=gtot["flagged"] / max(gtot["n"], 1),
+                   stream_grp_accepted=gtot["accepted"] / max(gtot["n"], 1),
+                   stream_grp_absorbed_as_normal=gtot["absorbed"] / max(gtot["n"], 1),
+                   stream_grp_quarantined=gtot["quar"] / max(gtot["n"], 1),
+                   stream_grp_reviewed=gtot["rev"] / max(gtot["n"], 1))
     res.update(
         stream_coverage=tot["acc"] / max(tot["n"], 1),
         stream_accepted_precision=tot["correct_acc"] / max(tot["acc"], 1),
@@ -512,6 +584,8 @@ def main():
         raw.x_test, raw.y_test = raw.x_test[te], raw.y_test[te]
         if raw.family_test is not None:
             raw.family_test = raw.family_test[te]
+        if raw.family_train is not None:
+            raw.family_train = raw.family_train[tr]
         args.max_rounds = args.max_rounds or 3
         args.epochs = min(args.epochs, 3)
         args.seeds = min(args.seeds, 1)

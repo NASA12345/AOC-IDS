@@ -159,6 +159,12 @@ later rounds with the updated model; if the triage now accepts it, it joins the 
 `requeue_scored`, `requeue_promoted`, `requeue_promoted_precision`; per seed as `stream_promoted`. Default 0 (off), as in
 all reported runs.
 
+**Shifted-stream evaluation.** `--shift family --shift_group Probe` (NSL attack family) or
+`--shift benign --shift_group service_domain_u` (normal traffic of one service; any one-hot column name works) removes the
+group from the labelled seed and from the first `--shift_at` (default 0.5) of the stream, then lets it enter. Extra
+outputs: per round `grp_flagged` (family: recall; benign: false-positive rate), `grp_accepted`, `grp_absorbed_as_normal`,
+`grp_quarantined`, `grp_reviewed`; per seed `test_grp_flagged` and `stream_grp_*`. Default `none` = the standard stream.
+
 **Splitting seeds across jobs or GPUs.** Use `--seed0` and `--seeds`, then pool the jobs with `--merge`. Jobs with
 the same dataset, preset and tag are merged into one row.
 

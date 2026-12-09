@@ -59,6 +59,7 @@ class RawData:
     y_test: np.ndarray
     feature_names: List[str]
     family_test: Optional[np.ndarray]  # NSL: DoS/Probe/R2L/U2R/normal
+    family_train: Optional[np.ndarray] = None  # NSL only; used by --shift family to pick rows, never as a feature
 
 
 def _labels(df: pd.DataFrame, dataset: str) -> np.ndarray:
@@ -75,6 +76,7 @@ def load_raw(dataset: str, root: Path) -> RawData:
     te = pd.read_csv(Path(root) / spec["test"])
     y_tr, y_te = _labels(tr, dataset), _labels(te, dataset)
     fam = te[spec["family"]].to_numpy().astype(str) if spec["family"] else None
+    fam_tr = tr[spec["family"]].to_numpy().astype(str) if spec["family"] else None
     x_tr = tr.drop(columns=spec["drop"])
     # align test columns to train order (one-hot columns must match by name)
     x_te = te.drop(columns=spec["drop"]).reindex(columns=x_tr.columns, fill_value=0)
@@ -85,6 +87,7 @@ def load_raw(dataset: str, root: Path) -> RawData:
         y_test=y_te,
         feature_names=list(x_tr.columns),
         family_test=fam,
+        family_train=fam_tr,
     )
 
 
